@@ -15,6 +15,9 @@ use tauri::{Manager, WindowEvent};
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            commands::show_main_window(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let config_dir = app
@@ -28,7 +31,7 @@ pub fn run() {
             let capture_item = MenuItem::with_id(
                 app,
                 "capture",
-                "Capture Area / Scroll (Ctrl+Shift+S)",
+                "Capture Area / Scroll (Ctrl+Alt+S / F9)",
                 true,
                 None::<&str>,
             )?;
@@ -40,7 +43,7 @@ pub fn run() {
             let mut tray_builder = TrayIconBuilder::with_id("scrollforge-tray")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
-                .tooltip("ScrollForge (Left-click or Ctrl+Shift+S to capture)")
+                .tooltip("ScrollForge (Left-click, Ctrl+Alt+S, or F9 to capture)")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "capture" => {
                         let handle = app.clone();
@@ -75,12 +78,24 @@ pub fn run() {
             tray_builder.build(app)?;
 
             let hotkey_app = app.handle().clone();
-            capture::spawn_global_hotkey_listener(move || {
-                let h = hotkey_app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = commands::trigger_region_selection(h).await;
-                });
-            });
+            let status_app = app.handle().clone();
+            capture::spawn_global_hotkey_listener(
+                move || {
+                    let h = hotkey_app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = commands::trigger_region_selection(h).await;
+                    });
+                },
+                move |ctrl_alt_s_ok| {
+                    if !ctrl_alt_s_ok {
+                        if let Some(tray) = status_app.tray_by_id("scrollforge-tray") {
+                            let _ = tray.set_tooltip(Some(
+                                "ScrollForge (hotkey Ctrl+Alt+S unavailable)",
+                            ));
+                        }
+                    }
+                },
+            );
 
             Ok(())
         })

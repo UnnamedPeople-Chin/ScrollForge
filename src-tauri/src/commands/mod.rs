@@ -1,26 +1,33 @@
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::Local;
-use image::ImageFormat;
+use image::{ImageFormat, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
 use crate::capture::{
-    disable_dwm_transitions, dwm_flush, frame_diff_mae, get_monitor_available_logical_rect,
-    get_scale_for_point, get_virtual_screen_bounds, grab_physical_rgba, is_key_pressed,
-    send_mouse_wheel_at, set_hwnd_capture_excluded, CaptureRegion, LogicalRect, VirtualBounds,
+    disable_dwm_transitions, dwm_flush, frame_diff_mae, get_all_monitor_work_rects_physical,
+    get_foreground_hwnd, get_hwnd_display_affinity, get_key_state_flags,
+    get_monitor_work_rect_physical, get_scale_for_point, get_virtual_screen_bounds,
+    grab_physical_rgba, is_key_pressed, send_mouse_wheel_at, set_hwnd_capture_excluded,
+    CaptureRegion, LogicalRect, VirtualBounds,
 };
 use crate::exporter::{
     copy_png_to_clipboard, encode_rgba_as_png, export_pdf_from_png, read_png_from_clipboard,
     save_all_session, save_png_bytes_as,
 };
 use crate::settings::{save_settings, AppSettings};
-use crate::state::{AppState, CaptureCompletedPayload};
+use crate::state::{AppState, CaptureCompletedPayload, CapturePhase, SessionState};
 use crate::stitcher::ScrollStitcher;
+
+const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct SelectionPayload {
@@ -57,6 +64,108 @@ pub struct CaptureProgressPayload {
     pub reached_bottom: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptureFailedPayload {
+    pub message: String,
+}
+
+fn lock_state(state: &AppState) -> MutexGuard<'_, SessionState> {
+    state.0.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn emit_capture_failed(app: &AppHandle, message: impl Into<String>) {
+    let _ = app.emit(
+        "capture-failed",
+        CaptureFailedPayload {
+            message: message.into(),
+        },
+    );
+}
+
+pub fn rects_intersect(a: LogicalRect, b: LogicalRect) -> bool {
+    a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+/// Computes a HUD position `(x, y)` in the same coordinate space as `rect` and `primary_avail`
+/// that does not intersect `rect`. Checks below, above, right, left on `primary_avail`, then
+/// any other monitor work area. Returns `None` if no non-overlapping slot exists.
+pub fn place_hud(
+    rect: LogicalRect,
+    primary_avail: LogicalRect,
+    other_monitors: &[LogicalRect],
+    hud_w: i32,
+    hud_h: i32,
+) -> Option<(i32, i32)> {
+    let pad = 10;
+    let margin = 8;
+
+    let clamp_x = |avail: LogicalRect, preferred: i32| -> i32 {
+        let min_x = avail.x + margin;
+        let max_x = (avail.x + avail.width - hud_w - margin).max(min_x);
+        preferred.clamp(min_x, max_x)
+    };
+    let clamp_y = |avail: LogicalRect, preferred: i32| -> i32 {
+        let min_y = avail.y + margin;
+        let max_y = (avail.y + avail.height - hud_h - margin).max(min_y);
+        preferred.clamp(min_y, max_y)
+    };
+
+    let fits_inside = |x: i32, y: i32, avail: LogicalRect| -> bool {
+        let candidate = LogicalRect {
+            x,
+            y,
+            width: hud_w,
+            height: hud_h,
+        };
+        candidate.x >= avail.x
+            && candidate.y >= avail.y
+            && candidate.x + candidate.width <= avail.x + avail.width
+            && candidate.y + candidate.height <= avail.y + avail.height
+            && !rects_intersect(candidate, rect)
+    };
+
+    let x_clamped = clamp_x(primary_avail, rect.x);
+    let y_clamped = clamp_y(primary_avail, rect.y + rect.height - hud_h);
+
+    let below_y = rect.y + rect.height + pad;
+    if fits_inside(x_clamped, below_y, primary_avail) {
+        return Some((x_clamped, below_y));
+    }
+
+    let above_y = rect.y - hud_h - pad;
+    if fits_inside(x_clamped, above_y, primary_avail) {
+        return Some((x_clamped, above_y));
+    }
+
+    let right_x = rect.x + rect.width + pad;
+    if fits_inside(right_x, y_clamped, primary_avail) {
+        return Some((right_x, y_clamped));
+    }
+
+    let left_x = rect.x - hud_w - pad;
+    if fits_inside(left_x, y_clamped, primary_avail) {
+        return Some((left_x, y_clamped));
+    }
+
+    for &mon in other_monitors {
+        if mon == primary_avail {
+            continue;
+        }
+        let cx = clamp_x(mon, mon.x + (mon.width - hud_w) / 2);
+        let cy = clamp_y(mon, mon.y + mon.height - hud_h - 16);
+        if fits_inside(cx, cy, mon) {
+            return Some((cx, cy));
+        }
+        let top_x = clamp_x(mon, mon.x + mon.width - hud_w - 12);
+        let top_y = clamp_y(mon, mon.y + 12);
+        if fits_inside(top_x, top_y, mon) {
+            return Some((top_x, top_y));
+        }
+    }
+
+    None
+}
+
 pub fn close_overlay_windows(app: &AppHandle) {
     for label in ["region-selector", "capture-hud", "region-border"] {
         if let Some(win) = app.get_webview_window(label) {
@@ -74,18 +183,64 @@ pub fn show_main_window(app: &AppHandle) {
     }
 }
 
-fn exclude_overlay_window(win: &WebviewWindow, excluded: bool) {
+fn exclude_overlay_window(win: &WebviewWindow, excluded: bool) -> bool {
     #[cfg(windows)]
     {
         if let Ok(hwnd) = win.hwnd() {
-            disable_dwm_transitions(hwnd.0 as isize);
-            let _ = set_hwnd_capture_excluded(hwnd.0 as isize, excluded);
+            let raw = hwnd.0 as isize;
+            disable_dwm_transitions(raw);
+            let _ = set_hwnd_capture_excluded(raw, excluded);
+            if let Some(affinity) = get_hwnd_display_affinity(raw) {
+                return if excluded {
+                    affinity == WDA_EXCLUDEFROMCAPTURE
+                } else {
+                    affinity == 0
+                };
+            }
         }
+        false
     }
     #[cfg(not(windows))]
     {
         let _ = (win, excluded);
+        false
     }
+}
+
+fn window_hwnd_isize(app: &AppHandle, label: &str) -> Option<isize> {
+    #[cfg(windows)]
+    {
+        app.get_webview_window(label)
+            .and_then(|w| w.hwnd().ok())
+            .map(|h| h.0 as isize)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, label);
+        None
+    }
+}
+
+fn grab_with_hud_guard(
+    app: &AppHandle,
+    phys_rect: LogicalRect,
+    hud_rect: Option<LogicalRect>,
+    hud_excluded: bool,
+) -> Result<RgbaImage, String> {
+    let need_temp_hide = !hud_excluded && hud_rect.is_some_and(|hr| rects_intersect(hr, phys_rect));
+    if need_temp_hide {
+        if let Some(hud) = app.get_webview_window("capture-hud") {
+            let _ = hud.hide();
+            dwm_flush();
+        }
+    }
+    let res = grab_physical_rgba(phys_rect.x, phys_rect.y, phys_rect.width, phys_rect.height);
+    if need_temp_hide {
+        if let Some(hud) = app.get_webview_window("capture-hud") {
+            let _ = hud.show();
+        }
+    }
+    res
 }
 
 fn decode_b64_png(b64: &str) -> Result<Vec<u8>, String> {
@@ -96,7 +251,8 @@ fn decode_b64_png(b64: &str) -> Result<Vec<u8>, String> {
     let clean = trimmed
         .strip_prefix("data:image/png;base64,")
         .unwrap_or(trimmed);
-    B64.decode(clean).map_err(|e| format!("Invalid base64 image payload: {e}"))
+    B64.decode(clean)
+        .map_err(|e| format!("Invalid base64 image payload: {e}"))
 }
 
 async fn tokio_sleep_ms(ms: u64) {
@@ -109,13 +265,16 @@ async fn tokio_sleep_ms(ms: u64) {
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
-    let guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
+    let guard = lock_state(&state);
     Ok(guard.settings.clone())
 }
 
 #[tauri::command]
-pub fn update_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<AppSettings, String> {
-    let mut guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
+pub fn update_settings(
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    let mut guard = lock_state(&state);
     let clean = settings.normalized();
     save_settings(&guard.settings_path, &clean)?;
     guard.settings = clean.clone();
@@ -132,9 +291,20 @@ pub async fn trigger_region_selection(app: AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
+    {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        if guard.phase != CapturePhase::Idle {
+            return Ok(());
+        }
+        guard.phase = CapturePhase::Selecting;
+    }
+
+    let mut main_was_visible = false;
     if let Some(main_win) = app.get_webview_window("main") {
         if main_win.is_visible().unwrap_or(false) {
-            exclude_overlay_window(&main_win, true);
+            main_was_visible = true;
+            let _ = exclude_overlay_window(&main_win, true);
             let _ = main_win.hide();
             dwm_flush();
             tokio_sleep_ms(130).await;
@@ -142,32 +312,48 @@ pub async fn trigger_region_selection(app: AppHandle) -> Result<(), String> {
         }
     }
 
-    let bounds = get_virtual_screen_bounds();
-    let backdrop = grab_physical_rgba(bounds.x, bounds.y, bounds.width, bounds.height)?;
-    let png_bytes = encode_rgba_as_png(&backdrop)?;
-    let b64 = B64.encode(png_bytes);
-
-    if let Some(main_win) = app.get_webview_window("main") {
-        exclude_overlay_window(&main_win, false);
+    {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.main_was_visible = main_was_visible;
     }
 
-    let scale = get_scale_for_point(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-    let logical_w = ((bounds.width as f64) / scale).round().max(320.0);
-    let logical_h = ((bounds.height as f64) / scale).round().max(240.0);
-    let logical_x = (bounds.x as f64) / scale;
-    let logical_y = (bounds.y as f64) / scale;
+    let bounds = get_virtual_screen_bounds();
+    let backdrop_result = grab_physical_rgba(bounds.x, bounds.y, bounds.width, bounds.height)
+        .and_then(|backdrop| encode_rgba_as_png(&backdrop));
+
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = exclude_overlay_window(&main_win, false);
+    }
+
+    let png_bytes = match backdrop_result {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            {
+                let state = app.state::<AppState>();
+                let mut guard = lock_state(&state);
+                guard.phase = CapturePhase::Idle;
+                guard.main_was_visible = false;
+            }
+            if main_was_visible {
+                show_main_window(&app);
+            }
+            emit_capture_failed(&app, err.clone());
+            return Err(err);
+        }
+    };
+    let b64 = B64.encode(png_bytes);
 
     {
         let state = app.state::<AppState>();
-        let mut guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
+        let mut guard = lock_state(&state);
         guard.backdrop_png_b64 = Some(b64);
         guard.backdrop_bounds = Some(bounds);
-        guard.raw_frames.clear();
         guard.capture_running.store(false, Ordering::SeqCst);
         guard.auto_scroll.store(false, Ordering::SeqCst);
     }
 
-    let selector = WebviewWindowBuilder::new(
+    let selector_res = WebviewWindowBuilder::new(
         &app,
         "region-selector",
         WebviewUrl::App("index.html#/region-selector".into()),
@@ -177,11 +363,25 @@ pub async fn trigger_region_selection(app: AppHandle) -> Result<(), String> {
     .always_on_top(true)
     .skip_taskbar(true)
     .resizable(false)
-    .position(logical_x, logical_y)
-    .inner_size(logical_w, logical_h)
+    .visible(false)
     .build()
-    .map_err(|e| format!("Failed to open region selector: {e}"))?;
+    .map_err(|e| format!("Failed to open region selector: {e}"));
 
+    let selector = match selector_res {
+        Ok(win) => win,
+        Err(err) => {
+            let _ = perform_cancel_capture(app.clone()).await;
+            emit_capture_failed(&app, err.clone());
+            return Err(err);
+        }
+    };
+
+    let _ = selector.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+    let _ = selector.set_size(PhysicalSize::new(
+        bounds.width.max(320) as u32,
+        bounds.height.max(240) as u32,
+    ));
+    let _ = selector.show();
     let _ = selector.set_focus();
     Ok(())
 }
@@ -193,7 +393,7 @@ pub async fn begin_region_selection(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn get_selector_backdrop(state: State<'_, AppState>) -> Result<SelectorBackdropPayload, String> {
-    let guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
+    let guard = lock_state(&state);
     let b64 = guard
         .backdrop_png_b64
         .clone()
@@ -208,16 +408,29 @@ pub fn get_selector_backdrop(state: State<'_, AppState>) -> Result<SelectorBackd
 }
 
 pub async fn perform_cancel_capture(app: AppHandle) -> Result<(), String> {
-    {
+    let restore_main = {
         let state = app.state::<AppState>();
-        let mut guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
+        let mut guard = lock_state(&state);
+        if guard.phase == CapturePhase::Finishing {
+            return Ok(());
+        }
+        let was_capturing = guard.phase == CapturePhase::Capturing;
+        guard.phase = CapturePhase::Idle;
         guard.capture_running.store(false, Ordering::SeqCst);
         guard.auto_scroll.store(false, Ordering::SeqCst);
         guard.backdrop_png_b64 = None;
         guard.active_region = None;
-        guard.raw_frames.clear();
-    }
+        guard.hud_rect = None;
+        guard.hud_excluded = false;
+        if was_capturing {
+            guard.raw_frames.clear();
+        }
+        std::mem::take(&mut guard.main_was_visible)
+    };
     close_overlay_windows(&app);
+    if restore_main {
+        show_main_window(&app);
+    }
     let _ = app.emit("capture-cancelled", ());
     Ok(())
 }
@@ -227,18 +440,343 @@ pub async fn cancel_capture(app: AppHandle) -> Result<(), String> {
     perform_cancel_capture(app).await
 }
 
+async fn setup_scroll_capture_inner(
+    app: &AppHandle,
+    phys_rect: LogicalRect,
+    logical_rect: LogicalRect,
+    scale: f64,
+) -> Result<(), String> {
+    let initial_frame =
+        grab_physical_rgba(phys_rect.x, phys_rect.y, phys_rect.width, phys_rect.height)?;
+
+    let capture_region = CaptureRegion {
+        logical: logical_rect,
+        physical: phys_rect,
+        scale_factor: scale,
+    };
+
+    let running_flag = Arc::new(AtomicBool::new(true));
+    let auto_flag = {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.phase = CapturePhase::Capturing;
+        guard.backdrop_png_b64 = None;
+        guard.active_region = Some(capture_region);
+        guard.raw_frames = vec![initial_frame];
+        guard.capture_running = Arc::clone(&running_flag);
+        guard.auto_scroll.store(false, Ordering::SeqCst);
+        Arc::clone(&guard.auto_scroll)
+    };
+
+    let border_pad_phys = (3.0 * scale).round().max(3.0) as i32;
+    let border_win = WebviewWindowBuilder::new(
+        app,
+        "region-border",
+        WebviewUrl::App("index.html#/region-border".into()),
+    )
+    .title("ScrollForge Capture Border")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focused(false)
+    .content_protected(true)
+    .visible(false)
+    .build()
+    .map_err(|e| format!("Failed to open region border overlay: {e}"))?;
+
+    let _ = border_win.set_position(PhysicalPosition::new(
+        phys_rect.x - border_pad_phys,
+        phys_rect.y - border_pad_phys,
+    ));
+    let _ = border_win.set_size(PhysicalSize::new(
+        (phys_rect.width + border_pad_phys * 2).max(16) as u32,
+        (phys_rect.height + border_pad_phys * 2).max(16) as u32,
+    ));
+    let _ = border_win.set_ignore_cursor_events(true);
+    let _ = exclude_overlay_window(&border_win, true);
+    let _ = border_win.show();
+
+    let hud_w_logical = 600;
+    let hud_h_logical = 54;
+    let hud_w_phys = ((hud_w_logical as f64) * scale).round() as i32;
+    let hud_h_phys = ((hud_h_logical as f64) * scale).round() as i32;
+
+    let primary_avail =
+        get_monitor_work_rect_physical(phys_rect.x + phys_rect.width / 2, phys_rect.y + phys_rect.height / 2);
+    let all_monitors = get_all_monitor_work_rects_physical();
+
+    let (hud_x, hud_y) = place_hud(phys_rect, primary_avail, &all_monitors, hud_w_phys, hud_h_phys)
+        .unwrap_or((
+            (primary_avail.x + primary_avail.width - hud_w_phys - 12).max(primary_avail.x + 8),
+            primary_avail.y + 12,
+        ));
+
+    let hud_rect = LogicalRect {
+        x: hud_x,
+        y: hud_y,
+        width: hud_w_phys,
+        height: hud_h_phys,
+    };
+
+    let hud_win = WebviewWindowBuilder::new(
+        app,
+        "capture-hud",
+        WebviewUrl::App("index.html#/capture-hud".into()),
+    )
+    .title("ScrollForge Capture HUD")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focused(false)
+    .content_protected(true)
+    .visible(false)
+    .build()
+    .map_err(|e| format!("Failed to open capture HUD: {e}"))?;
+
+    let _ = hud_win.set_position(PhysicalPosition::new(hud_x, hud_y));
+    let _ = hud_win.set_size(PhysicalSize::new(
+        hud_w_phys.max(200) as u32,
+        hud_h_phys.max(36) as u32,
+    ));
+    let hud_excluded = exclude_overlay_window(&hud_win, true);
+    let _ = hud_win.show();
+
+    {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.hud_rect = Some(hud_rect);
+        guard.hud_excluded = hud_excluded;
+    }
+
+    let _ = app.emit(
+        "capture-progress",
+        CaptureProgressPayload {
+            frames: 1,
+            width: phys_rect.width,
+            height: phys_rect.height,
+            auto_scroll: false,
+            reached_bottom: false,
+        },
+    );
+
+    let notches = ((logical_rect.height as f64 * 0.45) / 100.0).floor().max(1.0) as i32;
+    let wheel_delta = -120 * notches;
+
+    let app_handle = app.clone();
+    thread::spawn(move || {
+        // Clear any stale async key press bits before starting capture polling.
+        let _ = get_key_state_flags(0x1B);
+        let _ = get_key_state_flags(0x79);
+
+        let mut last_grab_opt = None;
+        for _ in 0..3 {
+            if let Ok(img) = grab_with_hud_guard(&app_handle, phys_rect, Some(hud_rect), hud_excluded)
+            {
+                last_grab_opt = Some(img);
+                break;
+            }
+            thread::sleep(Duration::from_millis(60));
+        }
+        let mut last_grab = match last_grab_opt {
+            Some(img) => img,
+            None => {
+                if running_flag.swap(false, Ordering::SeqCst) {
+                    emit_capture_failed(
+                        &app_handle,
+                        "Failed to capture screen region during polling",
+                    );
+                    let h = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = perform_cancel_capture(h).await;
+                    });
+                }
+                return;
+            }
+        };
+
+        let mut pending_dirty = false;
+        let mut last_change = Instant::now();
+        let mut last_auto_tick = Instant::now();
+        let mut waiting_for_scroll = false;
+        let mut auto_idle_ticks = 0u32;
+        let mut prev_esc_down = false;
+        let mut prev_f10_down = false;
+        let mut last_esc_tap: Option<Instant> = None;
+
+        while running_flag.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(100));
+            if !running_flag.load(Ordering::SeqCst) {
+                break;
+            }
+
+            // Edge-detected Esc (0x1B): cancel immediately if HUD/selector has focus,
+            // otherwise require double-tap within 600ms so single Esc in target apps is safe.
+            let (esc_down, esc_tapped) = get_key_state_flags(0x1B);
+            let esc_edge = (!prev_esc_down && esc_down) || esc_tapped;
+            prev_esc_down = esc_down;
+            if esc_edge {
+                let fg = get_foreground_hwnd();
+                let hud_hwnd = window_hwnd_isize(&app_handle, "capture-hud");
+                let sel_hwnd = window_hwnd_isize(&app_handle, "region-selector");
+                let overlay_focused =
+                    fg != 0 && (hud_hwnd == Some(fg) || sel_hwnd == Some(fg));
+                let double_tapped = last_esc_tap
+                    .is_some_and(|prev| prev.elapsed() <= Duration::from_millis(600));
+                if overlay_focused || double_tapped {
+                    if running_flag.swap(false, Ordering::SeqCst) {
+                        let h = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = perform_cancel_capture(h).await;
+                        });
+                    }
+                    break;
+                } else {
+                    last_esc_tap = Some(Instant::now());
+                }
+            }
+
+            // Edge-detected F10 (0x79), ignored when Shift (0x10) is held.
+            let (f10_down, f10_tapped) = get_key_state_flags(0x79);
+            let f10_edge = (!prev_f10_down && f10_down) || f10_tapped;
+            prev_f10_down = f10_down;
+            if f10_edge && !is_key_pressed(0x10) {
+                let claimed = {
+                    let state_ref = app_handle.state::<AppState>();
+                    let mut guard = lock_state(&state_ref);
+                    if guard.phase == CapturePhase::Capturing {
+                        guard.phase = CapturePhase::Finishing;
+                        guard.capture_running.store(false, Ordering::SeqCst);
+                        guard.auto_scroll.store(false, Ordering::SeqCst);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if claimed {
+                    running_flag.store(false, Ordering::SeqCst);
+                    let h = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(err) = finish_inner(h.clone()).await {
+                            emit_capture_failed(&h, err);
+                        }
+                    });
+                }
+                break;
+            }
+
+            let Ok(curr) =
+                grab_with_hud_guard(&app_handle, phys_rect, Some(hud_rect), hud_excluded)
+            else {
+                continue;
+            };
+
+            let diff_live = frame_diff_mae(&curr, &last_grab);
+            if diff_live > 1.8 {
+                pending_dirty = true;
+                last_grab = curr;
+                last_change = Instant::now();
+            } else if pending_dirty && last_change.elapsed() >= Duration::from_millis(130) {
+                pending_dirty = false;
+                let state_ref = app_handle.state::<AppState>();
+                let (appended, count) = {
+                    let mut guard = lock_state(&state_ref);
+                    let is_new = guard
+                        .raw_frames
+                        .last()
+                        .map(|prev| frame_diff_mae(&curr, prev) > 1.8)
+                        .unwrap_or(true);
+                    if is_new {
+                        guard.raw_frames.push(curr);
+                    }
+                    (is_new, guard.raw_frames.len())
+                };
+                if appended {
+                    auto_idle_ticks = 0;
+                    waiting_for_scroll = false;
+                    let _ = app_handle.emit(
+                        "capture-progress",
+                        CaptureProgressPayload {
+                            frames: count,
+                            width: phys_rect.width,
+                            height: phys_rect.height,
+                            auto_scroll: auto_flag.load(Ordering::SeqCst),
+                            reached_bottom: false,
+                        },
+                    );
+                }
+            }
+
+            if auto_flag.load(Ordering::SeqCst) {
+                let ready_after_append =
+                    !waiting_for_scroll && last_auto_tick.elapsed() >= Duration::from_millis(220);
+                let idle_timeout =
+                    waiting_for_scroll && last_auto_tick.elapsed() >= Duration::from_millis(800);
+
+                if idle_timeout {
+                    if diff_live < 1.0 {
+                        auto_idle_ticks += 1;
+                    }
+                    waiting_for_scroll = false;
+                    if auto_idle_ticks >= 6 {
+                        auto_flag.store(false, Ordering::SeqCst);
+                        let count = {
+                            let state_ref = app_handle.state::<AppState>();
+                            let guard = lock_state(&state_ref);
+                            guard.raw_frames.len()
+                        };
+                        let _ = app_handle.emit(
+                            "capture-progress",
+                            CaptureProgressPayload {
+                                frames: count,
+                                width: phys_rect.width,
+                                height: phys_rect.height,
+                                auto_scroll: false,
+                                reached_bottom: true,
+                            },
+                        );
+                        continue;
+                    }
+                }
+
+                if ready_after_append || idle_timeout {
+                    last_auto_tick = Instant::now();
+                    waiting_for_scroll = true;
+                    send_mouse_wheel_at(
+                        phys_rect.x + phys_rect.width / 2,
+                        phys_rect.y + phys_rect.height / 2,
+                        wheel_delta,
+                    );
+                }
+            } else {
+                waiting_for_scroll = false;
+                auto_idle_ticks = 0;
+            }
+        }
+    });
+
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn start_scroll_capture(
     app: AppHandle,
     selection: SelectionPayload,
 ) -> Result<(), String> {
-    if selection.logical_w < 24 || selection.logical_h < 24 || selection.rel_w <= 0.0 || selection.rel_h <= 0.0 {
+    if selection.logical_w < 24
+        || selection.logical_h < 24
+        || selection.rel_w <= 0.0
+        || selection.rel_h <= 0.0
+    {
         return Err("Capture region must be at least 24x24 pixels".to_string());
     }
 
     let bounds = {
         let state = app.state::<AppState>();
-        let guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
+        let guard = lock_state(&state);
         guard.backdrop_bounds.unwrap_or_else(get_virtual_screen_bounds)
     };
 
@@ -263,7 +801,7 @@ pub async fn start_scroll_capture(
     };
 
     if let Some(sel) = app.get_webview_window("region-selector") {
-        exclude_overlay_window(&sel, true);
+        let _ = exclude_overlay_window(&sel, true);
         let _ = sel.hide();
         let _ = sel.close();
     }
@@ -271,230 +809,18 @@ pub async fn start_scroll_capture(
     tokio_sleep_ms(110).await;
     dwm_flush();
 
-    let initial_frame = grab_physical_rgba(phys_x, phys_y, phys_w, phys_h)?;
-
-    let capture_region = CaptureRegion {
-        logical: logical_rect,
-        physical: phys_rect,
-        scale_factor: scale,
-    };
-
-    let (running_flag, auto_flag) = {
-        let state = app.state::<AppState>();
-        let mut guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
-        guard.backdrop_png_b64 = None;
-        guard.active_region = Some(capture_region);
-        guard.raw_frames = vec![initial_frame];
-        guard.capture_running.store(true, Ordering::SeqCst);
-        guard.auto_scroll.store(false, Ordering::SeqCst);
-        (Arc::clone(&guard.capture_running), Arc::clone(&guard.auto_scroll))
-    };
-
-    let border_pad = 3;
-    let border_win = WebviewWindowBuilder::new(
-        &app,
-        "region-border",
-        WebviewUrl::App("index.html#/region-border".into()),
-    )
-    .title("ScrollForge Capture Border")
-    .decorations(false)
-    .transparent(true)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .resizable(false)
-    .focused(false)
-    .position((logical_rect.x - border_pad) as f64, (logical_rect.y - border_pad) as f64)
-    .inner_size(
-        (logical_rect.width + border_pad * 2) as f64,
-        (logical_rect.height + border_pad * 2) as f64,
-    )
-    .build()
-    .map_err(|e| format!("Failed to open region border overlay: {e}"))?;
-    let _ = border_win.set_ignore_cursor_events(true);
-    exclude_overlay_window(&border_win, true);
-
-    let hud_w = 590;
-    let hud_h = 54;
-    let avail = get_monitor_available_logical_rect(phys_x + phys_w / 2, phys_y + phys_h / 2, scale);
-    let x_clamped = logical_rect
-        .x
-        .max(avail.x + 8)
-        .min(avail.x + avail.width - hud_w - 8);
-    let y_clamped = (logical_rect.y + logical_rect.height - hud_h)
-        .max(avail.y + 8)
-        .min(avail.y + avail.height - hud_h - 8);
-
-    let below_y = logical_rect.y + logical_rect.height + 10;
-    let above_y = logical_rect.y - hud_h - 10;
-    let right_x = logical_rect.x + logical_rect.width + 10;
-    let left_x = logical_rect.x - hud_w - 10;
-
-    let (hud_x, hud_y) = if below_y + hud_h <= avail.y + avail.height {
-        (x_clamped, below_y)
-    } else if above_y >= avail.y {
-        (x_clamped, above_y)
-    } else if right_x + hud_w <= avail.x + avail.width {
-        (right_x, y_clamped)
-    } else if left_x >= avail.x {
-        (left_x, y_clamped)
-    } else {
-        (x_clamped, avail.y + avail.height - hud_h - 12)
-    };
-
-    let hud_win = WebviewWindowBuilder::new(
-        &app,
-        "capture-hud",
-        WebviewUrl::App("index.html#/capture-hud".into()),
-    )
-    .title("ScrollForge Capture HUD")
-    .decorations(false)
-    .transparent(true)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .resizable(false)
-    .focused(false)
-    .position(hud_x as f64, hud_y as f64)
-    .inner_size(hud_w as f64, hud_h as f64)
-    .build()
-    .map_err(|e| format!("Failed to open capture HUD: {e}"))?;
-    exclude_overlay_window(&hud_win, true);
-
-    let _ = app.emit(
-        "capture-progress",
-        CaptureProgressPayload {
-            frames: 1,
-            width: phys_rect.width,
-            height: phys_rect.height,
-            auto_scroll: false,
-            reached_bottom: false,
-        },
-    );
-
-    let app_handle = app.clone();
-    thread::spawn(move || {
-        let mut last_grab = match grab_physical_rgba(
-            phys_rect.x,
-            phys_rect.y,
-            phys_rect.width,
-            phys_rect.height,
-        ) {
-            Ok(img) => img,
-            Err(_) => return,
-        };
-        let mut pending_dirty = false;
-        let mut last_change = Instant::now();
-        let mut last_auto_tick = Instant::now();
-        let mut auto_idle_ticks = 0u32;
-
-        while running_flag.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_millis(100));
-            if !running_flag.load(Ordering::SeqCst) {
-                break;
-            }
-
-            // Global Esc (0x1B) cancels and F10 (0x79) finishes capture even when target app has focus.
-            if is_key_pressed(0x1B) {
-                if running_flag.swap(false, Ordering::SeqCst) {
-                    let h = app_handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = perform_cancel_capture(h).await;
-                    });
-                }
-                break;
-            }
-            if is_key_pressed(0x79) {
-                if running_flag.swap(false, Ordering::SeqCst) {
-                    let h = app_handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = perform_finish_capture(h).await;
-                    });
-                }
-                break;
-            }
-
-            let Ok(curr) = grab_physical_rgba(
-                phys_rect.x,
-                phys_rect.y,
-                phys_rect.width,
-                phys_rect.height,
-            ) else {
-                continue;
-            };
-
-            let diff_live = frame_diff_mae(&curr, &last_grab);
-            if diff_live > 1.8 {
-                pending_dirty = true;
-                last_grab = curr;
-                last_change = Instant::now();
-            } else if pending_dirty && last_change.elapsed() >= Duration::from_millis(130) {
-                pending_dirty = false;
-                let state_ref = app_handle.state::<AppState>();
-                let mut appended = false;
-                let mut count = 0usize;
-                if let Ok(mut guard) = state_ref.0.lock() {
-                    let is_new = guard
-                        .raw_frames
-                        .last()
-                        .map(|prev| frame_diff_mae(&curr, prev) > 1.8)
-                        .unwrap_or(true);
-                    if is_new {
-                        guard.raw_frames.push(curr);
-                        appended = true;
-                    }
-                    count = guard.raw_frames.len();
-                }
-                if appended {
-                    auto_idle_ticks = 0;
-                    let _ = app_handle.emit(
-                        "capture-progress",
-                        CaptureProgressPayload {
-                            frames: count,
-                            width: phys_rect.width,
-                            height: phys_rect.height,
-                            auto_scroll: auto_flag.load(Ordering::SeqCst),
-                            reached_bottom: false,
-                        },
-                    );
-                }
-            }
-
-            if auto_flag.load(Ordering::SeqCst) && last_auto_tick.elapsed() >= Duration::from_millis(360) {
-                last_auto_tick = Instant::now();
-                send_mouse_wheel_at(
-                    phys_rect.x + phys_rect.width / 2,
-                    phys_rect.y + phys_rect.height / 2,
-                    -360,
-                );
-                auto_idle_ticks += 1;
-                if auto_idle_ticks >= 6 {
-                    auto_flag.store(false, Ordering::SeqCst);
-                    let count = app_handle
-                        .state::<AppState>()
-                        .0
-                        .lock()
-                        .map(|g| g.raw_frames.len())
-                        .unwrap_or(1);
-                    let _ = app_handle.emit(
-                        "capture-progress",
-                        CaptureProgressPayload {
-                            frames: count,
-                            width: phys_rect.width,
-                            height: phys_rect.height,
-                            auto_scroll: false,
-                            reached_bottom: true,
-                        },
-                    );
-                }
-            }
-        }
-    });
+    if let Err(err) = setup_scroll_capture_inner(&app, phys_rect, logical_rect, scale).await {
+        let _ = perform_cancel_capture(app.clone()).await;
+        emit_capture_failed(&app, err.clone());
+        return Err(err);
+    }
 
     Ok(())
 }
 
 #[tauri::command]
 pub fn get_capture_status(state: State<'_, AppState>) -> Result<CaptureProgressPayload, String> {
-    let guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
+    let guard = lock_state(&state);
     let (width, height) = guard
         .active_region
         .map(|r| (r.physical.width, r.physical.height))
@@ -514,7 +840,7 @@ pub fn set_auto_scroll(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<CaptureProgressPayload, String> {
-    let guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
+    let guard = lock_state(&state);
     guard.auto_scroll.store(enabled, Ordering::SeqCst);
     let (width, height) = guard
         .active_region
@@ -533,21 +859,23 @@ pub fn set_auto_scroll(
 
 #[tauri::command]
 pub fn manual_snap(app: AppHandle, state: State<'_, AppState>) -> Result<CaptureProgressPayload, String> {
-    let region = {
-        let guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
-        guard
+    let (region, hud_rect, hud_excluded) = {
+        let guard = lock_state(&state);
+        if guard.phase != CapturePhase::Capturing {
+            return Err("No active capture session".to_string());
+        }
+        let region = guard
             .active_region
-            .ok_or_else(|| "No active capture region".to_string())?
+            .ok_or_else(|| "No active capture region".to_string())?;
+        (region, guard.hud_rect, guard.hud_excluded)
     };
 
-    let curr = grab_physical_rgba(
-        region.physical.x,
-        region.physical.y,
-        region.physical.width,
-        region.physical.height,
-    )?;
+    let curr = grab_with_hud_guard(&app, region.physical, hud_rect, hud_excluded)?;
 
-    let mut guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
+    let mut guard = lock_state(&state);
+    if guard.phase != CapturePhase::Capturing {
+        return Err("Capture session ended".to_string());
+    }
     let should_push = guard
         .raw_frames
         .last()
@@ -568,10 +896,10 @@ pub fn manual_snap(app: AppHandle, state: State<'_, AppState>) -> Result<Capture
     Ok(payload)
 }
 
-pub async fn perform_finish_capture(app: AppHandle) -> Result<CaptureCompletedPayload, String> {
+async fn finish_inner(app: AppHandle) -> Result<CaptureCompletedPayload, String> {
     let (frames, min_conf, region) = {
         let state = app.state::<AppState>();
-        let guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
+        let guard = lock_state(&state);
         guard.capture_running.store(false, Ordering::SeqCst);
         guard.auto_scroll.store(false, Ordering::SeqCst);
         (
@@ -587,12 +915,20 @@ pub async fn perform_finish_capture(app: AppHandle) -> Result<CaptureCompletedPa
     let mut final_frames = frames;
     if final_frames.is_empty() {
         if let Some(reg) = region {
-            final_frames.push(grab_physical_rgba(
+            match grab_physical_rgba(
                 reg.physical.x,
                 reg.physical.y,
                 reg.physical.width,
                 reg.physical.height,
-            )?);
+            ) {
+                Ok(img) => final_frames.push(img),
+                Err(err) => {
+                    reset_after_finish(&app);
+                    show_main_window(&app);
+                    emit_capture_failed(&app, err.clone());
+                    return Err(err);
+                }
+            }
         }
     }
 
@@ -600,14 +936,26 @@ pub async fn perform_finish_capture(app: AppHandle) -> Result<CaptureCompletedPa
         min_confidence: min_conf,
         ..ScrollStitcher::default()
     };
-    let res = stitcher.stitch(&final_frames).inspect_err(|_| {
-        show_main_window(&app);
-    })?;
+    let res = match stitcher.stitch(&final_frames) {
+        Ok(r) => r,
+        Err(err) => {
+            reset_after_finish(&app);
+            show_main_window(&app);
+            emit_capture_failed(&app, err.clone());
+            return Err(err);
+        }
+    };
 
     let (w, h) = res.image.dimensions();
-    let png_bytes = encode_rgba_as_png(&res.image).inspect_err(|_| {
-        show_main_window(&app);
-    })?;
+    let png_bytes = match encode_rgba_as_png(&res.image) {
+        Ok(b) => b,
+        Err(err) => {
+            reset_after_finish(&app);
+            show_main_window(&app);
+            emit_capture_failed(&app, err.clone());
+            return Err(err);
+        }
+    };
 
     let filename = format!(
         "ScrollForge_capture_{}.png",
@@ -623,13 +971,44 @@ pub async fn perform_finish_capture(app: AppHandle) -> Result<CaptureCompletedPa
         filename,
     };
 
-    if let Ok(mut guard) = app.state::<AppState>().0.lock() {
+    {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
         guard.latest_capture = Some(payload.clone());
+        guard.phase = CapturePhase::Idle;
+        guard.active_region = None;
+        guard.hud_rect = None;
+        guard.hud_excluded = false;
+        guard.main_was_visible = false;
     }
 
     show_main_window(&app);
     let _ = app.emit("capture-completed", payload.clone());
     Ok(payload)
+}
+
+fn reset_after_finish(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mut guard = lock_state(&state);
+    guard.phase = CapturePhase::Idle;
+    guard.active_region = None;
+    guard.hud_rect = None;
+    guard.hud_excluded = false;
+    guard.main_was_visible = false;
+}
+
+pub async fn perform_finish_capture(app: AppHandle) -> Result<CaptureCompletedPayload, String> {
+    {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        if guard.phase != CapturePhase::Capturing {
+            return Err("No active capture session to finish".to_string());
+        }
+        guard.phase = CapturePhase::Finishing;
+        guard.capture_running.store(false, Ordering::SeqCst);
+        guard.auto_scroll.store(false, Ordering::SeqCst);
+    }
+    finish_inner(app).await
 }
 
 #[tauri::command]
@@ -638,13 +1017,15 @@ pub async fn finish_scroll_capture(app: AppHandle) -> Result<CaptureCompletedPay
 }
 
 #[tauri::command]
-pub fn take_latest_capture(state: State<'_, AppState>) -> Result<Option<CaptureCompletedPayload>, String> {
-    let mut guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
+pub fn take_latest_capture(
+    state: State<'_, AppState>,
+) -> Result<Option<CaptureCompletedPayload>, String> {
+    let mut guard = lock_state(&state);
     Ok(guard.latest_capture.take())
 }
 
 #[tauri::command]
-pub fn open_image_file(state: State<'_, AppState>, path: String) -> Result<ImagePayload, String> {
+pub fn open_image_file(path: String) -> Result<ImagePayload, String> {
     let p = Path::new(&path);
     if !p.exists() {
         return Err(format!("Image file not found: {}", p.display()));
@@ -653,10 +1034,6 @@ pub fn open_image_file(state: State<'_, AppState>, path: String) -> Result<Image
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     let png_bytes = encode_rgba_as_png(&rgba)?;
-
-    if let Ok(mut guard) = state.0.lock() {
-        guard.raw_frames.clear();
-    }
 
     let filename = p
         .file_name()
@@ -673,11 +1050,8 @@ pub fn open_image_file(state: State<'_, AppState>, path: String) -> Result<Image
 }
 
 #[tauri::command]
-pub fn paste_clipboard_image(state: State<'_, AppState>) -> Result<ImagePayload, String> {
+pub fn paste_clipboard_image() -> Result<ImagePayload, String> {
     let (png_bytes, w, h) = read_png_from_clipboard()?;
-    if let Ok(mut guard) = state.0.lock() {
-        guard.raw_frames.clear();
-    }
     let filename = format!("Clipboard_{}.png", Local::now().format("%Y-%m-%d_%H-%M-%S"));
     Ok(ImagePayload {
         image_base64: B64.encode(png_bytes),
@@ -702,7 +1076,7 @@ pub fn save_all_frames(
     prefix: String,
 ) -> Result<usize, String> {
     let png_bytes = decode_b64_png(&png_base64)?;
-    let guard = state.0.lock().map_err(|_| "Session state lock poisoned".to_string())?;
+    let guard = lock_state(&state);
     let raw_frames = guard.raw_frames.clone();
     let saved = save_all_session(&png_bytes, &raw_frames, Path::new(&dir), &prefix)?;
     Ok(saved.len())
@@ -715,7 +1089,11 @@ pub fn copy_composite_image(png_base64: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn export_composite_pdf(png_base64: String, path: String, mode: String) -> Result<String, String> {
+pub fn export_composite_pdf(
+    png_base64: String,
+    path: String,
+    mode: String,
+) -> Result<String, String> {
     let png_bytes = decode_b64_png(&png_base64)?;
     let saved = export_pdf_from_png(&png_bytes, Path::new(&path), &mode)?;
     Ok(saved.to_string_lossy().into_owned())
@@ -724,4 +1102,56 @@ pub fn export_composite_pdf(png_base64: String, path: String, mode: String) -> R
 #[allow(dead_code)]
 fn _ensure_image_formats_linked() -> ImageFormat {
     ImageFormat::Png
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(x: i32, y: i32, width: i32, height: i32) -> LogicalRect {
+        LogicalRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn place_hud_prefers_below_and_never_intersects_rect() {
+        let avail = r(0, 0, 1920, 1040);
+        let rect = r(200, 150, 800, 600);
+        let pos = place_hud(rect, avail, &[avail], 600, 54).expect("slot below");
+        let hud = r(pos.0, pos.1, 600, 54);
+        assert!(!rects_intersect(hud, rect));
+        assert!(hud.y >= rect.y + rect.height);
+    }
+
+    #[test]
+    fn place_hud_falls_back_above_right_left_and_other_monitor() {
+        let avail = r(0, 0, 1920, 1040);
+        // Bottom touches work area -> should go above
+        let rect_bottom = r(200, 400, 800, 640);
+        let pos = place_hud(rect_bottom, avail, &[avail], 600, 54).expect("slot above");
+        assert!(!rects_intersect(r(pos.0, pos.1, 600, 54), rect_bottom));
+
+        // Full height on left -> should go right
+        let rect_left = r(0, 0, 900, 1040);
+        let pos = place_hud(rect_left, avail, &[avail], 600, 54).expect("slot right");
+        assert!(!rects_intersect(r(pos.0, pos.1, 600, 54), rect_left));
+
+        // Full height on right -> should go left
+        let rect_right = r(1000, 0, 920, 1040);
+        let pos = place_hud(rect_right, avail, &[avail], 600, 54).expect("slot left");
+        assert!(!rects_intersect(r(pos.0, pos.1, 600, 54), rect_right));
+
+        // Full primary monitor -> should use second monitor
+        let second = r(1920, 0, 1920, 1040);
+        let pos = place_hud(avail, avail, &[avail, second], 600, 54).expect("slot on second monitor");
+        assert!(!rects_intersect(r(pos.0, pos.1, 600, 54), avail));
+        assert!(pos.0 >= second.x);
+
+        // Full single monitor -> returns None
+        assert_eq!(place_hud(avail, avail, &[avail], 600, 54), None);
+    }
 }

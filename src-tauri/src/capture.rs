@@ -62,24 +62,26 @@ mod platform {
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::thread;
-    use windows::Win32::Foundation::{BOOL, HWND, RECT};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{
         DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
     };
     use windows::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-        GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
-        BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+        EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, MonitorFromPoint, ReleaseDC,
+        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
+        HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, RegisterHotKey, SendInput, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE,
-        MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_F9,
+        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_F9,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMessageW, GetSystemMetrics, SetCursorPos, SetWindowDisplayAffinity, MSG,
-        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-        WINDOW_DISPLAY_AFFINITY, WM_HOTKEY,
+        GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics,
+        GetWindowDisplayAffinity, SetCursorPos, SetWindowDisplayAffinity, MSG, SM_CXVIRTUALSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WINDOW_DISPLAY_AFFINITY,
+        WM_HOTKEY,
     };
 
     struct ScreenDcGuard(HDC);
@@ -138,9 +140,9 @@ mod platform {
         }
     }
 
-    pub fn get_monitor_available_logical_rect(phys_x: i32, phys_y: i32, scale: f64) -> LogicalRect {
+    pub fn get_monitor_work_rect_physical(phys_x: i32, phys_y: i32) -> LogicalRect {
         unsafe {
-            let pt = windows::Win32::Foundation::POINT { x: phys_x, y: phys_y };
+            let pt = POINT { x: phys_x, y: phys_y };
             let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
             let mut info = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
@@ -149,13 +151,12 @@ mod platform {
                 dwFlags: 0,
             };
             if GetMonitorInfoW(hmon, &mut info).as_bool() {
-                let s = if scale > 0.0 { scale } else { 1.0 };
                 let r = info.rcWork;
                 return LogicalRect {
-                    x: ((r.left as f64) / s).round() as i32,
-                    y: ((r.top as f64) / s).round() as i32,
-                    width: (((r.right - r.left) as f64) / s).round() as i32,
-                    height: (((r.bottom - r.top) as f64) / s).round() as i32,
+                    x: r.left,
+                    y: r.top,
+                    width: (r.right - r.left).max(1),
+                    height: (r.bottom - r.top).max(1),
                 };
             }
             LogicalRect {
@@ -164,6 +165,51 @@ mod platform {
                 width: 1920,
                 height: 1080,
             }
+        }
+    }
+
+    unsafe extern "system" fn enum_monitor_cb(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rc: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let out = &mut *(data.0 as *mut Vec<LogicalRect>);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            rcMonitor: RECT::default(),
+            rcWork: RECT::default(),
+            dwFlags: 0,
+        };
+        if GetMonitorInfoW(hmon, &mut info).as_bool() {
+            let r = info.rcWork;
+            out.push(LogicalRect {
+                x: r.left,
+                y: r.top,
+                width: (r.right - r.left).max(1),
+                height: (r.bottom - r.top).max(1),
+            });
+        }
+        BOOL(1)
+    }
+
+    pub fn get_all_monitor_work_rects_physical() -> Vec<LogicalRect> {
+        let mut rects = Vec::new();
+        unsafe {
+            let ptr = (&mut rects as *mut Vec<LogicalRect>) as isize;
+            let _ = EnumDisplayMonitors(HDC::default(), None, Some(enum_monitor_cb), LPARAM(ptr));
+        }
+        rects
+    }
+
+    pub fn get_monitor_available_logical_rect(phys_x: i32, phys_y: i32, scale: f64) -> LogicalRect {
+        let r = get_monitor_work_rect_physical(phys_x, phys_y);
+        let s = if scale > 0.0 { scale } else { 1.0 };
+        LogicalRect {
+            x: ((r.x as f64) / s).round() as i32,
+            y: ((r.y as f64) / s).round() as i32,
+            width: ((r.width as f64) / s).round() as i32,
+            height: ((r.height as f64) / s).round() as i32,
         }
     }
 
@@ -248,6 +294,20 @@ mod platform {
         }
     }
 
+    pub fn get_hwnd_display_affinity(hwnd: isize) -> Option<u32> {
+        if hwnd == 0 {
+            return None;
+        }
+        unsafe {
+            let mut affinity = 0u32;
+            if GetWindowDisplayAffinity(HWND(hwnd as _), &mut affinity).is_ok() {
+                Some(affinity)
+            } else {
+                None
+            }
+        }
+    }
+
     pub fn exclude_hwnd_from_capture(hwnd: isize) -> bool {
         set_hwnd_capture_excluded(hwnd, true)
     }
@@ -277,23 +337,44 @@ mod platform {
         unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
     }
 
-    pub fn spawn_global_hotkey_listener<F>(on_capture: F)
+    pub fn get_key_state_flags(vk: i32) -> (bool, bool) {
+        unsafe {
+            let s = GetAsyncKeyState(vk) as u16;
+            ((s & 0x8000) != 0, (s & 0x0001) != 0)
+        }
+    }
+
+    pub fn get_foreground_hwnd() -> isize {
+        unsafe { GetForegroundWindow().0 as isize }
+    }
+
+    pub fn spawn_global_hotkey_listener<F, S>(on_capture: F, on_status: S)
     where
         F: Fn() + Send + 'static,
+        S: FnOnce(bool) + Send + 'static,
     {
         thread::spawn(move || unsafe {
-            let _ = RegisterHotKey(
+            let ctrl_alt_s_ok = RegisterHotKey(
                 HWND::default(),
                 1,
-                MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
                 0x53, // S
-            );
-            let _ = RegisterHotKey(
+            )
+            .is_ok();
+            if !ctrl_alt_s_ok {
+                eprintln!("ScrollForge: failed to register global hotkey Ctrl+Alt+S");
+            }
+            let f9_ok = RegisterHotKey(
                 HWND::default(),
                 2,
                 HOT_KEY_MODIFIERS(MOD_NOREPEAT.0),
                 u32::from(VK_F9.0),
-            );
+            )
+            .is_ok();
+            if !f9_ok {
+                eprintln!("ScrollForge: failed to register global hotkey F9");
+            }
+            on_status(ctrl_alt_s_ok);
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
                 if msg.message == WM_HOTKEY {
@@ -305,6 +386,8 @@ mod platform {
 
     pub fn send_mouse_wheel_at(phys_x: i32, phys_y: i32, delta: i32) {
         unsafe {
+            let mut prev = POINT::default();
+            let had_prev = GetCursorPos(&mut prev).is_ok();
             let _ = SetCursorPos(phys_x, phys_y);
             let input = INPUT {
                 r#type: INPUT_MOUSE,
@@ -320,6 +403,9 @@ mod platform {
                 },
             };
             SendInput(&[input], size_of::<INPUT>() as i32);
+            if had_prev {
+                let _ = SetCursorPos(prev.x, prev.y);
+            }
         }
     }
 }
@@ -341,6 +427,24 @@ mod platform {
         1.0
     }
 
+    pub fn get_monitor_work_rect_physical(_phys_x: i32, _phys_y: i32) -> LogicalRect {
+        LogicalRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }
+    }
+
+    pub fn get_all_monitor_work_rects_physical() -> Vec<LogicalRect> {
+        vec![LogicalRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }]
+    }
+
     pub fn get_monitor_available_logical_rect(_phys_x: i32, _phys_y: i32, _scale: f64) -> LogicalRect {
         LogicalRect {
             x: 0,
@@ -358,6 +462,10 @@ mod platform {
         false
     }
 
+    pub fn get_hwnd_display_affinity(_hwnd: isize) -> Option<u32> {
+        None
+    }
+
     pub fn exclude_hwnd_from_capture(_hwnd: isize) -> bool {
         false
     }
@@ -370,10 +478,20 @@ mod platform {
         false
     }
 
-    pub fn spawn_global_hotkey_listener<F>(_on_capture: F)
+    pub fn get_key_state_flags(_vk: i32) -> (bool, bool) {
+        (false, false)
+    }
+
+    pub fn get_foreground_hwnd() -> isize {
+        0
+    }
+
+    pub fn spawn_global_hotkey_listener<F, S>(_on_capture: F, on_status: S)
     where
         F: Fn() + Send + 'static,
+        S: FnOnce(bool) + Send + 'static,
     {
+        on_status(false);
     }
 
     pub fn send_mouse_wheel_at(_phys_x: i32, _phys_y: i32, _delta: i32) {}
@@ -381,9 +499,10 @@ mod platform {
 
 pub use platform::{
     disable_dwm_transitions, dwm_flush, exclude_hwnd_from_capture,
-    get_monitor_available_logical_rect, get_scale_for_point, get_virtual_screen_bounds,
-    grab_physical_rgba, is_key_pressed, send_mouse_wheel_at, set_hwnd_capture_excluded,
-    spawn_global_hotkey_listener,
+    get_all_monitor_work_rects_physical, get_foreground_hwnd, get_hwnd_display_affinity,
+    get_key_state_flags, get_monitor_available_logical_rect, get_monitor_work_rect_physical,
+    get_scale_for_point, get_virtual_screen_bounds, grab_physical_rgba, is_key_pressed,
+    send_mouse_wheel_at, set_hwnd_capture_excluded, spawn_global_hotkey_listener,
 };
 
 #[cfg(test)]

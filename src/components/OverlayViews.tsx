@@ -148,26 +148,36 @@ export function CaptureHudView() {
 
   useEffect(() => {
     void getCaptureStatus().then(setStatus).catch(() => {});
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     void listenEvent<CaptureProgressPayload>("capture-progress", setStatus).then((fn) => {
-      unlisten = fn;
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Enter") {
-        void finishScrollCapture();
+        e.preventDefault();
+        void finishScrollCapture().catch(() => {});
       } else if (e.key === "Escape") {
-        void cancelCapture();
+        e.preventDefault();
+        void cancelCapture().catch(() => {});
       } else if (e.key === " ") {
         e.preventDefault();
-        void manualSnap();
+        void manualSnap().catch(() => {});
       }
     };
     window.addEventListener("keydown", onKey);
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
       window.removeEventListener("keydown", onKey);
     };
   }, []);
+
+  const keepUnfocused = (e: React.MouseEvent) => e.preventDefault();
 
   return (
     <div
@@ -182,13 +192,19 @@ export function CaptureHudView() {
         type="button"
         className={`ghost-btn ${status.auto_scroll ? "on" : ""}`}
         aria-pressed={status.auto_scroll}
-        onClick={() => void setAutoScroll(!status.auto_scroll)}
+        onMouseDown={keepUnfocused}
+        onClick={() => void setAutoScroll(!status.auto_scroll).catch(() => {})}
       >
         <span className="hud-toggle-pill" />
         <span>Auto Scroll: {status.auto_scroll ? "ON" : "OFF"}</span>
       </button>
 
-      <button type="button" className="ghost-btn" onClick={() => void manualSnap()}>
+      <button
+        type="button"
+        className="ghost-btn"
+        onMouseDown={keepUnfocused}
+        onClick={() => void manualSnap().catch(() => {})}
+      >
         <Icon name="snap" size={16} />
         <span>Snap</span>
       </button>
@@ -204,13 +220,19 @@ export function CaptureHudView() {
         type="button"
         className="cta-btn"
         style={{ marginLeft: 0 }}
-        onClick={() => void finishScrollCapture()}
+        onMouseDown={keepUnfocused}
+        onClick={() => void finishScrollCapture().catch(() => {})}
       >
         Finish &amp; Stitch (F10)
       </button>
 
-      <button type="button" className="opt-btn" onClick={() => void cancelCapture()}>
-        Cancel (Esc)
+      <button
+        type="button"
+        className="opt-btn"
+        onMouseDown={keepUnfocused}
+        onClick={() => void cancelCapture().catch(() => {})}
+      >
+        Esc ×2 to cancel
       </button>
     </div>
   );

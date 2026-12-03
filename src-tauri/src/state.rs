@@ -1,4 +1,4 @@
-use crate::capture::{CaptureRegion, VirtualBounds};
+use crate::capture::{CaptureRegion, LogicalRect, VirtualBounds};
 use crate::settings::AppSettings;
 use crate::stitcher::SeamGap;
 use image::RgbaImage;
@@ -6,6 +6,14 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapturePhase {
+    Idle,
+    Selecting,
+    Capturing,
+    Finishing,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureCompletedPayload {
@@ -19,10 +27,14 @@ pub struct CaptureCompletedPayload {
 }
 
 pub struct SessionState {
+    pub phase: CapturePhase,
+    pub main_was_visible: bool,
     pub raw_frames: Vec<RgbaImage>,
     pub backdrop_png_b64: Option<String>,
     pub backdrop_bounds: Option<VirtualBounds>,
     pub active_region: Option<CaptureRegion>,
+    pub hud_rect: Option<LogicalRect>,
+    pub hud_excluded: bool,
     pub latest_capture: Option<CaptureCompletedPayload>,
     pub capture_running: Arc<AtomicBool>,
     pub auto_scroll: Arc<AtomicBool>,
@@ -33,10 +45,14 @@ pub struct SessionState {
 impl SessionState {
     pub fn new(settings_path: PathBuf, settings: AppSettings) -> Self {
         Self {
+            phase: CapturePhase::Idle,
+            main_was_visible: false,
             raw_frames: Vec::new(),
             backdrop_png_b64: None,
             backdrop_bounds: None,
             active_region: None,
+            hud_rect: None,
+            hud_excluded: false,
             latest_capture: None,
             capture_running: Arc::new(AtomicBool::new(false)),
             auto_scroll: Arc::new(AtomicBool::new(false)),
