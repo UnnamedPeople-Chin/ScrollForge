@@ -1,76 +1,209 @@
-# ScrollForge
+<div align="center">
+  <img src="src-tauri/icons/128x128@2x.png" alt="ScrollForge Logo" width="124" />
+  <h1>ScrollForge</h1>
+  <p><strong>Windows scrolling screenshot capture, Rust auto-stitching, and non-destructive annotation studio.</strong></p>
 
-Open-source Windows scrolling screenshot capture, stitching, and annotation studio built with **Tauri v2 (Rust + React + TypeScript + Tailwind CSS)**.
+  <p>
+    <img src="https://img.shields.io/badge/version-0.2.0-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.2.0" />
+    <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square&labelColor=18181b" alt="Windows 10 and 11" />
+    <img src="https://img.shields.io/badge/framework-Tauri%20v2-ffc131?style=flat-square&logo=tauri&logoColor=white&labelColor=18181b" alt="Tauri v2" />
+    <img src="https://img.shields.io/badge/backend-Rust%202021-ea580c?style=flat-square&logo=rust&logoColor=white&labelColor=18181b" alt="Rust" />
+    <img src="https://img.shields.io/badge/frontend-React%2019%20%2B%20TS-0284c7?style=flat-square&logo=react&logoColor=white&labelColor=18181b" alt="React 19 and TypeScript" />
+    <img src="https://img.shields.io/badge/styling-Tailwind%20CSS%20v4-38bdf8?style=flat-square&logo=tailwindcss&logoColor=white&labelColor=18181b" alt="Tailwind CSS v4" />
+    <img src="https://img.shields.io/badge/design-Figma-a855f7?style=flat-square&logo=figma&logoColor=white&labelColor=18181b" alt="Figma" />
+    <img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square&labelColor=18181b" alt="MIT License" />
+  </p>
 
-> Python v0.1 prototype is archived on branch [`python-v0.1`](https://github.com/UnnamedPeople-Chin/ScrollForge/tree/python-v0.1) (`v0.1.0-python`).
+  <p>
+    <a href="#executive-summary">Executive Summary</a> ·
+    <a href="#visual-previews">Visual Previews</a> ·
+    <a href="#key-features">Key Features</a> ·
+    <a href="#system-architecture--tech-stack">Architecture &amp; Stack</a> ·
+    <a href="#project-structure">Project Structure</a> ·
+    <a href="#getting-started">Getting Started</a> ·
+    <a href="#keyboard-shortcuts">Shortcuts</a> ·
+    <a href="#team--credits">Credits</a>
+  </p>
 
-![ScrollForge Dark Mode](docs/studio-dark.png)
+  <p><sub>Earlier Python v0.1 prototype is archived on branch <a href="https://github.com/UnnamedPeople-Chin/ScrollForge/tree/python-v0.1"><code>python-v0.1</code></a> (<code>v0.1.0-python</code>).</sub></p>
+</div>
 
-![ScrollForge Light Mode](docs/studio-light.png)
+## Executive Summary
 
-## Features
+Capturing long chats, documentation pages, or multi-screen desktop views on Windows often fails with generic stitchers. Apps with fixed wallpapers, sticky top bars, floating scroll-to-bottom buttons, and animated stickers confuse overlap matching and produce duplicated screens or torn text.
 
-- **Scrolling & Single-Frame Capture (`src-tauri/src/capture.rs`):** Multi-monitor region selector (`F9`), self-paced **Manual Scroll** (auto-captures as viewport settles), **Auto Scroll** (`SendInput` wheel scroll + bottom detection), and `WDA_EXCLUDEFROMCAPTURE` so the border frame and HUD never appear inside captured screenshots.
-- **Rust Auto-Stitcher & Seam Review (`src-tauri/src/stitcher.rs`):** Two-stage normalized cross-correlation (NCC) overlap matching with right-edge scrollbar exclusion, sticky header/footer removal, duplicate frame filtering, repeating-pattern tie-breaking, and **Seams** overlay review.
-- **Non-Destructive Canvas Studio (`src/lib/documentModel.ts`, `src/components/CanvasStage.tsx`):** `Select` (move/delete), `Pan`, `Crop`, `Blur` (mosaic pixelation), `Highlight`, `Text` (inline editor), `Pen`, `Eraser`, and `Shapes` (`Rectangle`, `Ellipse`, `Arrow`, `Line`) backed by `Undo`/`Redo` history.
-- **Export Service (`src-tauri/src/exporter.rs`):** Save composite `PNG`/`JPG`/`WebP`/`BMP`, batch export stitched image + all raw frames (`Save All`), copy to system clipboard (`Ctrl+C`), and export PDF in **Continuous** (single long page) or **Paginated A4** mode (`Ctrl+E`).
-- **Dual Theme (Dark / Light):** Carbon/Lime dark studio and daylight paper light theme persisted locally via JSON settings (`src-tauri/src/settings.rs`).
+ScrollForge runs quietly in the Windows system tray as a native desktop app built with Tauri v2. It isolates captured windows from its own capture overlay using Win32 display affinity, aligns scrolled frames in Rust by masking out stationary backgrounds and chrome, opens the stitched result in a non-destructive React canvas editor, and exports images or multi-page PDFs locally with zero cloud dependency.
+
+## Visual Previews
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/studio-dark.png" alt="ScrollForge Dark Studio" width="100%" />
+      <br />
+      <em>Dark Studio (Carbon/Lime theme) with mosaic blur, highlight, arrow, and inline text annotations.</em>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/studio-light.png" alt="ScrollForge Light Studio" width="100%" />
+      <br />
+      <em>Light Studio (Daylight Paper theme) with synchronized canvas tools and persisted theme switching.</em>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/empty-dark.png" alt="ScrollForge Empty State" width="100%" />
+      <br />
+      <em>Tray-first landing state with quick capture (F9), file open, clipboard paste, and drag-and-drop.</em>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/tall-dark.png" alt="ScrollForge Tall Canvas View" width="100%" />
+      <br />
+      <em>Tall 6000 px stitched output at 100% scrollable zoom with non-shrinking top and bottom toolbars.</em>
+    </td>
+  </tr>
+</table>
+
+## Key Features
+
+### Capture & System Tray
+- **Tray-first single instance:** Launches cleanly into the Windows notification tray via `tauri-plugin-single-instance`, reopening the studio window when triggered from the tray or hotkey.
+- **Global capture hotkeys:** Trigger region selection with `F9` or `Ctrl+Alt+S` from any application, and cancel cleanly with `Esc x2` or Right-Click.
+- **Capture-invisible overlay:** Applies `WDA_EXCLUDEFROMCAPTURE` (with `GetWindowDisplayAffinity` verification) plus smart HUD placement (`place_hud`) so borders and controls never leak into frames.
+- **Manual and Auto Scroll modes:** Supports self-paced manual scrolling (auto-captures as the viewport settles) and automated Win32 `SendInput` wheel scrolling with a live downward/upward direction toggle.
+
+### Rust Auto-Stitcher
+- **Two-stage overlap matching:** Runs coarse-to-fine Normalized Cross-Correlation (`NCC`) followed by foreground RGB MAE verification, while ignoring DPI-scaled right-edge scrollbars.
+- **Fixed-wallpaper and animated-widget handling:** Estimates fixed chat wallpapers via per-pixel RGB median across deduplicated distinct frames (`estimate_static_background`) so apps like WhatsApp stitch strictly on moving messages and skip paused frames containing animated stickers or GIFs.
+- **Clean seam merging:** Detects and removes sticky top headers and bottom toolbars, skips idle or backward-scrolled frames, and overwrites bottom overlap margins (`TOP_PILL_GUARD = 48`, `MAX_BOTTOM_OVERWRITE = 120`) to erase repeated floating scroll-to-bottom buttons.
+- **Upward scroll & interactive seam review:** Reverses upward capture sequences automatically, enforces a `30,000 px` output height safety limit, and exposes detected gaps or seams in the studio **Seams** overlay.
+
+### Non-Destructive Canvas Studio
+- **Annotation tools:** Includes `Select` (move and delete), `Pan`, non-destructive `Crop`, cached mosaic `Blur`, `Highlight`, inline `Text` (`Shift+Enter` for multiline), freehand `Pen`, batch-undo `Eraser`, and `Shapes` (`Rectangle`, `Ellipse`, `Arrow`, `Line`).
+- **History & viewport navigation:** Maintains up to 100 `Undo`/`Redo` steps, pointer capture during active strokes, a preset zoom ladder (`Fit`, `100%`, zoom in/out), OS file drag-and-drop, and clipboard paste (`Ctrl+V`).
+- **Persisted dual theme:** Switches between Carbon/Lime dark mode and Daylight Paper light mode with pre-paint theme initialization and local JSON storage.
+
+### Export & Local Workflow
+- **Multi-format output:** Exports stitched composites with rendered annotations to `PNG`, `JPG`, `WebP`, or `BMP`, or copies directly to the Windows clipboard (`Ctrl+C`).
+- **Batch export (`Save All`):** Saves the final stitched image alongside every numbered raw frame from the capture session in one step.
+- **Pure-Rust PDF writer:** Generates **Continuous** PDFs (automatically splitting tall documents past the 14,400 pt PDF page ceiling without downscaling) or **Paginated A4** documents (`Ctrl+E`).
+- **Organized default directory:** Defaults exports to `Pictures\ScrollForge` and attaches a **Show in folder** action button inside export toast notifications.
+
+## System Architecture & Tech Stack
+
+```mermaid
+flowchart LR
+  Tray["System Tray / Hotkey (F9 or Ctrl+Alt+S)"] --> Overlay["Region Selector & HUD (OverlayViews.tsx)"]
+  Overlay --> Capture["Win32 Capture (capture.rs)"]
+  Capture --> Stitcher["Rust Stitcher (stitcher.rs)"]
+  Stitcher --> Studio["Canvas Studio (CanvasStage.tsx + documentModel.ts)"]
+  Studio --> Exporter["Rust Exporter (exporter.rs)"]
+  Exporter --> Outputs["PNG / JPG / WebP / BMP / PDF / Clipboard"]
+```
+
+| Layer | Technology | Role in ScrollForge |
+|---|---|---|
+| **Frontend UI** | `React 19`, `TypeScript 5.8`, `Tailwind CSS v4`, `Vite 7` | Canvas studio, annotation tools, zoom controls, HUD overlay, and toast feedback |
+| **App Framework** | `Tauri v2` (`tray-icon`, `dialog`, `single-instance`) | Native tray lifecycle, IPC command bridge (`commands/mod.rs`), and OS dialogs |
+| **Core Backend** | `Rust 2021`, `image 0.25`, `arboard 3`, `serde` | Overlap stitching, image compositing, clipboard I/O, and pure-Rust PDF generation |
+| **Windows Native APIs** | `windows 0.58` (Win32 GDI `BitBlt`, `SendInput`, DWM, HiDPI) | Multi-monitor frame capture, wheel injection, and `WDA_EXCLUDEFROMCAPTURE` |
+| **Local Persistence** | Local JSON (`settings.rs`) + `Pictures\ScrollForge` | Stores theme and preferred export folder locally on disk |
+| **Design & Verification** | `Figma`, `Vitest`, `Testing Library`, `ESLint`, `cargo test`, `clippy` | UI specification, frontend component tests, and 30 Rust unit/integration tests |
+| **Distribution** | `NSIS (.exe)` & `WiX (.msi)` via `tauri build` | Standalone Windows x64 installers |
 
 ## Project Structure
 
 ```text
 ScrollForge/
-├── src/                  # React + TypeScript + Tailwind v4 UI
-│   ├── components/       # HeaderBar, ToolDock, OptionsBar, CanvasStage, OverlayViews
-│   ├── lib/              # documentModel, icons, tauriApi bridge
-│   └── __tests__/        # Vitest + Testing Library suite
-├── src-tauri/            # Rust Tauri v2 backend
+├── src/                        # React + TypeScript + Tailwind v4 studio UI
+│   ├── __tests__/              # Vitest + Testing Library unit and UI specs
+│   ├── components/             # HeaderBar, ToolDock, OptionsBar, CanvasStage, OverlayViews, Toast, StatusFooter
+│   ├── lib/                    # Non-destructive documentModel, SVG icons, typed Tauri IPC wrapper
+│   ├── types/                  # Shared studio, stitcher, and annotation TypeScript definitions
+│   ├── App.tsx                 # Studio state machine, shortcuts, export & drag-and-drop wiring
+│   └── index.css               # Theme tokens, light/dark variables, motion transitions
+├── src-tauri/                  # Tauri v2 Rust core and Windows integration
+│   ├── icons/                  # App tray and installer icon assets
+│   ├── tauri.conf.json         # Window, bundle (NSIS/MSI), and app metadata configuration
 │   └── src/
-│       ├── commands/     # #[tauri::command] IPC handlers
-│       ├── capture.rs    # Win32 GDI BitBlt, SendInput, WDA_EXCLUDEFROMCAPTURE
-│       ├── stitcher.rs   # NCC overlap matcher & sticky chrome detector
-│       ├── exporter.rs   # Image, clipboard, batch frames & pure-Rust PDF writer
-│       └── settings.rs   # Local JSON settings store
-└── docs/                 # PRD, prototype reference & UI screenshots
+│       ├── commands/mod.rs     # #[tauri::command] IPC endpoints and capture orchestration
+│       ├── capture.rs          # Multi-monitor GDI capture, SendInput auto-scroll, affinity checks
+│       ├── stitcher.rs         # NCC matcher, wallpaper masking, idle/button handling
+│       ├── exporter.rs         # PNG/JPG/WebP/BMP, Save All batching, clipboard, PDF writer
+│       ├── settings.rs         # Local JSON theme & export directory persistence
+│       └── state.rs            # Thread-safe capture phase and session state management
+├── docs/                       # PRD, prototype HTML, and verified UI screenshots
+├── package.json                # Frontend dependencies and Vite / Vitest scripts
+└── LICENSE                     # MIT License
 ```
 
-## Quick Start
+## Getting Started
 
-Prerequisites: **Node.js 20+**, **Rust (MSVC toolchain)**, and **WebView2** (pre-installed on Windows 11).
+### Prerequisites
+- **OS:** Windows 10 or Windows 11 (x64) with Microsoft Edge WebView2 Runtime
+- **Node.js:** `v20+` and `npm`
+- **Rust:** Stable MSVC toolchain (`rustup` + Visual Studio C++ Build Tools)
+
+### Clone, Run, and Build
 
 ```powershell
+# 1. Clone the repository
 git clone https://github.com/UnnamedPeople-Chin/ScrollForge.git
 cd ScrollForge
+
+# 2. Install frontend dependencies
 npm install
+
+# 3. Run in development mode (opens in system tray)
 npm run tauri dev
-```
 
-Build Windows installers (`.msi` / `.exe` NSIS):
-
-```powershell
+# 4. Build release executable and Windows installers (.exe / .msi)
 npm run tauri build
 ```
 
-## Verification Commands
+Built installers are output under:
+- `src-tauri/target/release/scrollforge.exe`
+- `src-tauri/target/release/bundle/nsis/ScrollForge_0.2.0_x64-setup.exe`
+- `src-tauri/target/release/bundle/msi/ScrollForge_0.2.0_x64_en-US.msi`
+
+### Verification Commands
 
 ```powershell
-# Frontend typecheck, lint, unit/UI tests, and Vite bundle
+# Frontend typecheck, lint, tests, and bundle
 npx tsc --noEmit && npm run lint && npm test && npm run build
 
-# Rust tests and strict Clippy check
-cd src-tauri
-cargo test && cargo clippy -- -D warnings
+# Rust tests (30 tests) and strict Clippy check
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 |---|---|
-| `F9` | Start region / scrolling capture |
-| `Ctrl+O` / `Ctrl+V` | Open image / Paste clipboard |
-| `V` / `H` / `C` / `B` | Select / Pan / Crop / Blur |
+| `F9` / `Ctrl+Alt+S` | Start region / scrolling capture |
+| `Esc` (x2) or `Right-Click` | Cancel active capture |
+| `Ctrl+O` / `Ctrl+V` | Open image file / Paste clipboard image |
+| `V` / `H` / `C` / `B` | Select / Pan / Crop / Mosaic Blur |
 | `M` / `T` / `P` / `E` / `R` | Highlight / Text / Pen / Eraser / Shapes |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
-| `Ctrl+S` / `Ctrl+Shift+S` | Save image / Save All (stitched + raw frames) |
-| `Ctrl+C` / `Ctrl+E` | Copy image / Export continuous PDF |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save composite image / Save All (stitched + raw frames) |
+| `Ctrl+C` / `Ctrl+E` | Copy image to clipboard / Export continuous PDF |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / Zoom out / Fit to viewport |
+
+## Team & Credits
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="https://github.com/UnnamedPeople-Chin">
+        <img src="https://github.com/UnnamedPeople-Chin.png?size=96" width="76" alt="Jizdan Yuflikh Rachmat" />
+        <br />
+        <sub><b>Jizdan Yuflikh Rachmat</b></sub>
+      </a>
+      <br />
+      <sub>Creator &amp; Maintainer (<code>@UnnamedPeople-Chin</code>)</sub>
+    </td>
+  </tr>
+</table>
+
+Licensed under the [MIT License](LICENSE).
