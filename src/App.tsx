@@ -5,6 +5,7 @@ import { HeaderBar } from "./components/HeaderBar";
 import { INK_COLORS, OptionsBar } from "./components/OptionsBar";
 import { CaptureHudView, RegionBorderView, RegionSelectorView } from "./components/OverlayViews";
 import { StatusFooter } from "./components/StatusFooter";
+import { ToastStack, type ToastItem } from "./components/Toast";
 import { ToolDock } from "./components/ToolDock";
 import {
   addAnnotation,
@@ -88,6 +89,23 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 }
 
+function pathBasename(p: string): string {
+  const parts = p.split(/[\\/]/);
+  return parts[parts.length - 1] || p;
+}
+
+const TOOL_FOOTER_HINTS: Record<ToolId, string> = {
+  select: "Ready · click an annotation to select",
+  pan: "Ready · drag or hold Space to pan",
+  crop: "Crop · drag to select, Enter to apply",
+  blur: "Blur · drag over sensitive areas",
+  highlight: "Highlight · hold Shift for straight line",
+  text: "Text · click to place note",
+  pen: "Pen · drag to draw freehand",
+  eraser: "Eraser · drag across items to remove",
+  shapes: "Shapes · drag to draw",
+};
+
 function StudioApp() {
   const [theme, setTheme] = useState<ThemeMode>("dark");
   const [doc, setDoc] = useState<DocumentState | null>(null);
@@ -104,13 +122,8 @@ function StudioApp() {
   const [exporting, setExporting] = useState<boolean>(false);
   const [spacePanning, setSpacePanning] = useState<boolean>(false);
   const [dragActive, setDragActive] = useState<boolean>(false);
-  const [statusMessage, setStatusMessage] = useState<string>("Ready");
-  const [banner, setBanner] = useState<{
-    text: string;
-    severity: "warning" | "error";
-    actionLabel?: string;
-    onAction?: () => void;
-  } | null>(null);
+  const [gapCount, setGapCount] = useState<number>(0);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -123,6 +136,15 @@ function StudioApp() {
   docRef.current = doc;
   baseImageRef.current = baseImage;
 
+  const pushToast = useCallback((toast: Omit<ToastItem, "id">) => {
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-2), { ...toast, id }]);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
   const size = toolSizes[tool] ?? 4;
   const setSize = useCallback(
     (nextSize: number) => {
@@ -132,8 +154,12 @@ function StudioApp() {
   );
 
   const applyTheme = useCallback((nextTheme: ThemeMode, persist = true) => {
+    document.documentElement.classList.add("theme-switching");
     setTheme(nextTheme);
     document.documentElement.dataset.theme = nextTheme;
+    requestAnimationFrame(() => {
+      document.documentElement.classList.remove("theme-switching");
+    });
     try {
       localStorage.setItem("scrollforge_theme", nextTheme);
     } catch {
@@ -184,9 +210,9 @@ function StudioApp() {
     setDoc(prev.doc);
     setSelectedId(null);
     setPendingCrop(null);
-    setBanner(null);
-    setStatusMessage(`Restored ${prev.doc.filename}`);
-  }, []);
+    setGapCount(prev.doc.gaps.length);
+    pushToast({ kind: "success", message: `Restored ${prev.doc.filename}` });
+  }, [pushToast]);
 
   const loadImagePayload = useCallback(
     (params: {
@@ -204,9 +230,10 @@ function StudioApp() {
         params.height > MAX_CANVAS_SIDE ||
         params.width * params.height > MAX_CANVAS_AREA
       ) {
-        setBanner({
-          severity: "error",
-          text: `Image (${params.width}x${params.height}) exceeds maximum supported dimensions (${MAX_CANVAS_SIDE}px side / 200M px).`,
+        pushToast({
+          kind: "error",
+          message: "Image exceeds supported size",
+          subtitle: `${params.width}x${params.height} px (max ${MAX_CANVAS_SIDE} px side)`,
         });
         return;
       }
@@ -228,33 +255,31 @@ function StudioApp() {
         setSelectedId(null);
         setPendingCrop(null);
 
-        if (params.gaps && params.gaps.length > 0) {
-          setBanner({
-            severity: "warning",
-            text: `Detected ${params.gaps.length} scroll gap(s) where frames had low overlap. Toggle Seams or Save All to inspect raw frames.`,
-          });
-        } else if (params.reachedLimit) {
-          setBanner({
-            severity: "warning",
-            text: "Capture reached the 30,000 px height limit and was trimmed to fit cleanly.",
+        const gaps = params.gaps?.length ?? 0;
+        setGapCount(gaps);
+        setShowSeams(gaps > 0);
+
+        if (params.reachedLimit) {
+          pushToast({
+            kind: "warning",
+            message: "Capture reached 30,000 px height limit",
+            subtitle: "Output was trimmed cleanly at the maximum length",
           });
         } else if (hadEdits) {
-          setBanner({
-            severity: "warning",
-            text: "Replaced previous image",
+          pushToast({
+            kind: "warning",
+            message: "Replaced previous image",
             actionLabel: "Undo",
             onAction: restorePreviousDoc,
           });
-        } else {
-          setBanner(null);
+        } else if (params.usedFrames && params.usedFrames > 1) {
+          pushToast({
+            kind: "success",
+            message: `Stitched ${params.usedFrames} frames`,
+            subtitle: params.filename,
+          });
         }
 
-        setShowSeams(Boolean(params.gaps && params.gaps.length > 0));
-        setStatusMessage(
-          params.usedFrames && params.usedFrames > 1
-            ? `Stitched ${params.usedFrames} frames · Ready`
-            : `Loaded ${params.filename}`,
-        );
         requestAnimationFrame(() => {
           fitToViewport(params.width, params.height);
           if (stageRef.current) {
@@ -264,15 +289,15 @@ function StudioApp() {
         });
       };
       img.onerror = () => {
-        setBanner({
-          severity: "error",
-          text: `Could not decode image "${params.filename}".`,
+        pushToast({
+          kind: "error",
+          message: "Could not decode image",
+          subtitle: params.filename,
         });
-        setStatusMessage("Image decode failed");
       };
       img.src = `data:image/png;base64,${params.imageBase64}`;
     },
-    [fitToViewport, restorePreviousDoc],
+    [fitToViewport, pushToast, restorePreviousDoc],
   );
 
   useEffect(() => {
@@ -317,7 +342,6 @@ function StudioApp() {
 
     void listenEvent<void>("capture-cancelled", () => {
       setCapturing(false);
-      setStatusMessage("Capture cancelled");
     }).then((fn) => {
       if (disposed) fn();
       else unlistenCancel = fn;
@@ -325,8 +349,11 @@ function StudioApp() {
 
     void listenEvent<{ message: string }>("capture-failed", (payload) => {
       setCapturing(false);
-      setBanner({ severity: "error", text: payload?.message || "Capture failed" });
-      setStatusMessage("Capture failed");
+      pushToast({
+        kind: "error",
+        message: "Capture failed",
+        subtitle: payload?.message || undefined,
+      });
     }).then((fn) => {
       if (disposed) fn();
       else unlistenFail = fn;
@@ -339,7 +366,7 @@ function StudioApp() {
       if (unlistenCancel) unlistenCancel();
       if (unlistenFail) unlistenFail();
     };
-  }, [loadImagePayload]);
+  }, [loadImagePayload, pushToast]);
 
   // Tauri native OS drag-and-drop listener
   useEffect(() => {
@@ -368,9 +395,10 @@ function StudioApp() {
                 });
               })
               .catch((err) => {
-                setBanner({
-                  severity: "error",
-                  text: err instanceof Error ? err.message : String(err),
+                pushToast({
+                  kind: "error",
+                  message: "Couldn't open dropped image",
+                  subtitle: err instanceof Error ? err.message : String(err),
                 });
               });
           }
@@ -386,7 +414,7 @@ function StudioApp() {
       disposed = true;
       if (unlisten) unlisten();
     };
-  }, [loadImagePayload]);
+  }, [loadImagePayload, pushToast]);
 
   const loadBrowserFile = useCallback(
     (file: File) => {
@@ -404,30 +432,34 @@ function StudioApp() {
           });
         };
         img.onerror = () => {
-          setBanner({ severity: "error", text: `Could not read image "${file.name}".` });
+          pushToast({
+            kind: "error",
+            message: "Could not read image",
+            subtitle: file.name,
+          });
         };
         img.src = dataUrl;
       };
       reader.readAsDataURL(file);
     },
-    [loadImagePayload],
+    [loadImagePayload, pushToast],
   );
 
   const handleCapture = useCallback(async () => {
-    setBanner(null);
     setCapturing(true);
-    setStatusMessage("Select a region on screen...");
     try {
       await beginRegionSelection();
     } catch (err) {
       setCapturing(false);
-      setBanner({ severity: "error", text: err instanceof Error ? err.message : String(err) });
-      setStatusMessage("Capture failed");
+      pushToast({
+        kind: "error",
+        message: "Couldn't start capture",
+        subtitle: err instanceof Error ? err.message : String(err),
+      });
     }
-  }, []);
+  }, [pushToast]);
 
   const handleOpen = useCallback(async () => {
-    setBanner(null);
     if (!isTauriRuntime()) {
       fileInputRef.current?.click();
       return;
@@ -442,9 +474,13 @@ function StudioApp() {
         filename: payload.filename,
       });
     } catch (err) {
-      setBanner({ severity: "error", text: err instanceof Error ? err.message : String(err) });
+      pushToast({
+        kind: "error",
+        message: "Couldn't open image",
+        subtitle: err instanceof Error ? err.message : String(err),
+      });
     }
-  }, [loadImagePayload]);
+  }, [loadImagePayload, pushToast]);
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -454,7 +490,6 @@ function StudioApp() {
   };
 
   const handlePaste = useCallback(async () => {
-    setBanner(null);
     try {
       const payload = await pasteClipboardImage();
       loadImagePayload({
@@ -464,9 +499,12 @@ function StudioApp() {
         filename: payload.filename,
       });
     } catch (err) {
-      setBanner({ severity: "warning", text: err instanceof Error ? err.message : String(err) });
+      pushToast({
+        kind: "warning",
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
-  }, [loadImagePayload]);
+  }, [loadImagePayload, pushToast]);
 
   const handleSave = useCallback(async () => {
     if (!doc || !baseImage || exporting) return;
@@ -474,13 +512,21 @@ function StudioApp() {
     try {
       const b64 = exportCompositePngBase64(baseImage, doc);
       const saved = await saveCompositeDialog(b64, doc.filename);
-      if (saved) setStatusMessage(`Saved ${saved}`);
+      if (saved) {
+        pushToast({
+          kind: "success",
+          message: `Saved · ${pathBasename(saved)}`,
+        });
+      }
     } catch (err) {
-      setBanner({ severity: "error", text: err instanceof Error ? err.message : String(err) });
+      pushToast({
+        kind: "error",
+        message: `Couldn't save: ${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setExporting(false);
     }
-  }, [baseImage, doc, exporting]);
+  }, [baseImage, doc, exporting, pushToast]);
 
   const handleSaveAll = useCallback(async () => {
     if (!doc || !baseImage || exporting) return;
@@ -489,13 +535,22 @@ function StudioApp() {
       const b64 = exportCompositePngBase64(baseImage, doc);
       const prefix = doc.filename.replace(/\.[^.]+$/, "") || "scrollforge";
       const count = await saveAllFramesDialog(b64, prefix);
-      if (count !== null) setStatusMessage(`Saved ${count} file(s)`);
+      if (count !== null) {
+        pushToast({
+          kind: "success",
+          message: `Saved ${count} files`,
+          subtitle: prefix,
+        });
+      }
     } catch (err) {
-      setBanner({ severity: "error", text: err instanceof Error ? err.message : String(err) });
+      pushToast({
+        kind: "error",
+        message: `Couldn't save: ${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setExporting(false);
     }
-  }, [baseImage, doc, exporting]);
+  }, [baseImage, doc, exporting, pushToast]);
 
   const handleCopy = useCallback(async () => {
     if (!doc || !baseImage || exporting) return;
@@ -503,13 +558,16 @@ function StudioApp() {
     try {
       const b64 = exportCompositePngBase64(baseImage, doc);
       await copyCompositeImage(b64);
-      setStatusMessage("Copied composite image to clipboard");
+      pushToast({ kind: "success", message: "Copied to clipboard" });
     } catch (err) {
-      setBanner({ severity: "error", text: err instanceof Error ? err.message : String(err) });
+      pushToast({
+        kind: "error",
+        message: `Couldn't copy: ${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setExporting(false);
     }
-  }, [baseImage, doc, exporting]);
+  }, [baseImage, doc, exporting, pushToast]);
 
   const handleExportPdf = useCallback(
     async (mode: PdfMode) => {
@@ -518,35 +576,46 @@ function StudioApp() {
       try {
         const b64 = exportCompositePngBase64(baseImage, doc);
         const saved = await exportCompositePdfDialog(b64, doc.filename, mode);
-        if (saved) setStatusMessage(`Exported ${mode} PDF`);
+        if (saved) {
+          pushToast({
+            kind: "success",
+            message: `PDF exported · ${pathBasename(saved)}`,
+          });
+        }
       } catch (err) {
-        setBanner({ severity: "error", text: err instanceof Error ? err.message : String(err) });
+        pushToast({
+          kind: "error",
+          message: `Couldn't export PDF: ${err instanceof Error ? err.message : String(err)}`,
+        });
       } finally {
         setExporting(false);
       }
     },
-    [baseImage, doc, exporting],
+    [baseImage, doc, exporting, pushToast],
   );
 
-  const handleApplyCrop = useCallback((crop: CropRect) => {
-    let cropErr: string | null = null;
-    setDoc((prev) => {
-      if (!prev) return prev;
-      try {
-        return applyCrop(prev, crop);
-      } catch (err) {
-        cropErr = err instanceof Error ? err.message : String(err);
-        return prev;
+  const handleApplyCrop = useCallback(
+    (crop: CropRect) => {
+      let cropErr: string | null = null;
+      setDoc((prev) => {
+        if (!prev) return prev;
+        try {
+          return applyCrop(prev, crop);
+        } catch (err) {
+          cropErr = err instanceof Error ? err.message : String(err);
+          return prev;
+        }
+      });
+      if (cropErr) {
+        pushToast({ kind: "warning", message: cropErr });
+      } else {
+        setPendingCrop(null);
+        setTool("select");
+        pushToast({ kind: "success", message: "Crop applied" });
       }
-    });
-    if (cropErr) {
-      setBanner({ severity: "warning", text: cropErr });
-    } else {
-      setPendingCrop(null);
-      setTool("select");
-      setStatusMessage("Crop applied");
-    }
-  }, []);
+    },
+    [pushToast],
+  );
 
   const handleUndo = useCallback(() => {
     setSelectedId(null);
@@ -563,7 +632,6 @@ function StudioApp() {
     const idToRemove = selectedId;
     setDoc((prev) => (prev ? removeAnnotations(prev, [idToRemove]) : prev));
     setSelectedId(null);
-    setStatusMessage("Deleted selected annotation");
   }, [selectedId]);
 
   const selectToolSafe = useCallback((nextTool: ToolId) => {
@@ -779,30 +847,35 @@ function StudioApp() {
         }}
       />
 
-      {banner ? (
-        <div
-          role={banner.severity === "error" ? "alert" : "status"}
-          className="flex items-center justify-between gap-2 px-4 py-1.5 text-[12px] font-medium"
-          style={{
-            background: banner.severity === "error" ? "var(--danger-bg)" : "var(--warn-bg)",
-            color: banner.severity === "error" ? "var(--danger)" : "var(--warn-text)",
-            borderBottom: "1px solid var(--bd)",
-          }}
-        >
-          <span>{banner.text}</span>
-          <div className="flex items-center gap-2">
-            {banner.actionLabel && banner.onAction && (
-              <button type="button" className="opt-btn" onClick={banner.onAction}>
-                {banner.actionLabel}
-              </button>
-            )}
-            <button type="button" className="opt-btn" onClick={() => setBanner(null)}>
+      {gapCount > 0 && (
+        <div role="status" className="gap-banner">
+          <div className="flex min-w-0 items-center gap-2">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 9v4" />
+              <path d="M12 17h.01" />
+              <path d="M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+            </svg>
+            <span className="truncate">
+              Detected {gapCount} scroll gap(s) with low frame overlap.
+            </span>
+          </div>
+          <div className="flex flex-none items-center gap-2">
+            <button
+              type="button"
+              className="opt-btn sm"
+              onClick={() => setShowSeams((s) => !s)}
+            >
+              {showSeams ? "Hide seams" : "Show seams"}
+            </button>
+            <button
+              type="button"
+              className="opt-btn sm"
+              onClick={() => setGapCount(0)}
+            >
               Dismiss
             </button>
           </div>
         </div>
-      ) : (
-        <div className="hidden" />
       )}
 
       {doc && baseImage ? (
@@ -853,7 +926,7 @@ function StudioApp() {
       )}
 
       <StatusFooter
-        statusMessage={statusMessage}
+        statusMessage={doc ? TOOL_FOOTER_HINTS[tool] : "Ready"}
         hasDoc={Boolean(doc)}
         zoom={zoom}
         telemetryText={telemetryText}
@@ -864,6 +937,8 @@ function StudioApp() {
         }}
         onActualSize={() => setZoom(1.0)}
       />
+
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

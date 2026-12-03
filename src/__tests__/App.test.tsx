@@ -6,7 +6,7 @@ describe("ScrollForge Studio App", () => {
   it("renders empty state with disabled editor/export buttons and toggles theme", () => {
     render(<App />);
 
-    expect(screen.getByText("No capture loaded yet")).toBeInTheDocument();
+    expect(screen.getByText("No capture yet")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Select/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /Save All/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /^Capture$/i })).toBeEnabled();

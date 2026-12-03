@@ -34,9 +34,7 @@ export function StatusFooter({
         >
           <Icon name="minus" size={12} />
         </button>
-        <span className="mono min-w-[48px] text-center" style={{ color: "var(--tx)" }}>
-          {Math.round(zoom * 100)}%
-        </span>
+        <span className="mono zoom-readout">{Math.round(zoom * 100)}%</span>
         <button
           type="button"
           disabled={!hasDoc}
@@ -63,7 +61,7 @@ export function StatusFooter({
           100%
         </button>
       </div>
-      <span className="mono text-right">{telemetryText}</span>
+      <span className="mono truncate text-right">{telemetryText}</span>
     </footer>
   );
 }

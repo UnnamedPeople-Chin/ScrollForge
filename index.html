@@ -8,6 +8,12 @@
       if (location.hash === "#/region-border" || location.hash === "#/capture-hud") {
         document.documentElement.dataset.overlay = "transparent";
       }
+      try {
+        var t = localStorage.getItem("scrollforge_theme");
+        if (t === "light" || t === "dark") {
+          document.documentElement.dataset.theme = t;
+        }
+      } catch (e) {}
     </script>
   </head>
   <body>

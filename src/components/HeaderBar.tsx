@@ -23,7 +23,7 @@ export function HeaderBar({
   return (
     <header className="studio-header">
       <div className="studio-brand">
-        <span className="studio-logo">
+        <span className="studio-logo" aria-hidden="true">
           <Icon name="capture" size={14} />
         </span>
         <span>ScrollForge</span>
@@ -54,31 +54,37 @@ export function HeaderBar({
         <button
           type="button"
           className={theme === "dark" ? "on" : ""}
+          aria-label="Dark"
           aria-pressed={theme === "dark"}
+          title="Dark theme"
           onClick={() => onThemeChange("dark")}
         >
           <Icon name="moon" size={14} />
-          <span>Dark</span>
         </button>
         <button
           type="button"
           className={theme === "light" ? "on" : ""}
+          aria-label="Light"
           aria-pressed={theme === "light"}
+          title="Light theme"
           onClick={() => onThemeChange("light")}
         >
           <Icon name="sun" size={14} />
-          <span>Light</span>
         </button>
       </div>
+      <i className="header-sep" aria-hidden="true" />
       <button
         type="button"
         className="cta-btn"
         disabled={capturing}
         onClick={onCapture}
-        title="Start region or scrolling capture (F9)"
+        title="Start capture (Ctrl+Alt+S or F9)"
       >
         <Icon name="capture" size={16} />
         <span>{filename ? "Recapture" : "Capture"}</span>
+        <kbd className="kbd kbd-onacc" aria-hidden="true">
+          F9
+        </kbd>
       </button>
     </header>
   );

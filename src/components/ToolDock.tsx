@@ -22,21 +22,46 @@ interface ToolDockProps {
   onExportPdf: (mode: PdfMode) => void;
 }
 
-const EDIT_TOOLS: Array<{ id: ToolId; label: string; tip: string }> = [
-  { id: "select", label: "Select", tip: "Select & move annotations (V)" },
-  { id: "pan", label: "Pan", tip: "Drag canvas (H)" },
-  { id: "crop", label: "Crop", tip: "Crop image area (C)" },
-  { id: "blur", label: "Blur", tip: "Pixelate sensitive area (B)" },
+const NAV_TOOLS: Array<{ id: ToolId; label: string; key: string }> = [
+  { id: "select", label: "Select", key: "V" },
+  { id: "pan", label: "Pan", key: "H" },
 ];
 
-const ANNOTATE_TOOLS: Array<{ id: ToolId; label: string; tip: string }> = [
-  { id: "highlight", label: "Highlight", tip: "Highlighter marker (M)" },
-  { id: "text", label: "Text", tip: "Place text note (T)" },
-  { id: "pen", label: "Pen", tip: "Freehand pen (P)" },
-  { id: "eraser", label: "Eraser", tip: "Erase annotations (E)" },
+const DRAW_TOOLS: Array<{ id: ToolId; label: string; key: string }> = [
+  { id: "blur", label: "Blur", key: "B" },
+  { id: "highlight", label: "Highlight", key: "M" },
+  { id: "pen", label: "Pen", key: "P" },
+  { id: "text", label: "Text", key: "T" },
 ];
 
 const SHAPES: ShapeKind[] = ["Rectangle", "Ellipse", "Arrow", "Line"];
+
+function handleMenuKeyDown(
+  e: React.KeyboardEvent<HTMLDivElement>,
+  onClose: () => void,
+) {
+  const items = Array.from(
+    e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]'),
+  );
+  if (items.length === 0) return;
+  const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    items[(idx + 1) % items.length]?.focus();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    items[(idx - 1 + items.length) % items.length]?.focus();
+  } else if (e.key === "Home") {
+    e.preventDefault();
+    items[0]?.focus();
+  } else if (e.key === "End") {
+    e.preventDefault();
+    items[items.length - 1]?.focus();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    onClose();
+  }
+}
 
 export function ToolDock({
   hasDoc,
@@ -59,6 +84,10 @@ export function ToolDock({
 }: ToolDockProps) {
   const [openMenu, setOpenMenu] = useState<"shapes" | "pdf" | null>(null);
   const dockRef = useRef<HTMLDivElement>(null);
+  const shapesTriggerRef = useRef<HTMLButtonElement>(null);
+  const pdfTriggerRef = useRef<HTMLButtonElement>(null);
+  const shapesMenuRef = useRef<HTMLDivElement>(null);
+  const pdfMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -67,7 +96,13 @@ export function ToolDock({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenMenu(null);
+      if (e.key === "Escape") {
+        setOpenMenu((prev) => {
+          if (prev === "shapes") shapesTriggerRef.current?.focus();
+          else if (prev === "pdf") pdfTriggerRef.current?.focus();
+          return null;
+        });
+      }
     };
     document.addEventListener("mousedown", onDocClick);
     document.addEventListener("keydown", onKey);
@@ -77,68 +112,146 @@ export function ToolDock({
     };
   }, []);
 
+  useEffect(() => {
+    const menuEl = openMenu === "shapes" ? shapesMenuRef.current : openMenu === "pdf" ? pdfMenuRef.current : null;
+    if (!menuEl) return;
+    const first = menuEl.querySelector<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]');
+    first?.focus();
+  }, [openMenu]);
+
+  const closeAndReturnFocus = (which: "shapes" | "pdf") => {
+    setOpenMenu(null);
+    if (which === "shapes") shapesTriggerRef.current?.focus();
+    else pdfTriggerRef.current?.focus();
+  };
+
+  const renderToolIcon = (t: { id: ToolId; label: string; key: string }) => (
+    <span key={t.id} className="tip-wrap">
+      <button
+        type="button"
+        disabled={!hasDoc}
+        className={`dock-icon-btn ${hasDoc && activeTool === t.id ? "on" : ""}`}
+        aria-label={t.label}
+        aria-pressed={hasDoc && activeTool === t.id}
+        onClick={() => {
+          setOpenMenu(null);
+          onSelectTool(t.id);
+        }}
+      >
+        <Icon name={t.id as IconName} size={16} />
+      </button>
+      <span className="tip" role="tooltip">
+        <span>{t.label}</span>
+        <span className="tip-kbd">{t.key}</span>
+      </span>
+    </span>
+  );
+
   return (
-    <div className={`dock-row ${hasDoc ? "" : "dimmed"}`} ref={dockRef}>
+    <div className="dock-row" ref={dockRef}>
       <div className="dock-inner">
-        <div className="dock-group" role="group" aria-label="Edit">
-          {EDIT_TOOLS.map((t) => (
+        <div className="dock-cell-left" role="group" aria-label="History and review">
+          <span className="tip-wrap">
             <button
-              key={t.id}
               type="button"
-              disabled={!hasDoc}
-              className={`dock-btn ${hasDoc && activeTool === t.id ? "on" : ""}`}
-              title={t.tip}
-              aria-pressed={hasDoc && activeTool === t.id}
+              disabled={!hasDoc || !canUndo}
+              className="dock-icon-btn"
+              aria-label="Undo"
               onClick={() => {
                 setOpenMenu(null);
-                onSelectTool(t.id);
+                onUndo();
               }}
             >
-              <Icon name={t.id as IconName} size={16} />
-              <span>{t.label}</span>
+              <Icon name="undo" size={16} />
             </button>
-          ))}
+            <span className="tip" role="tooltip">
+              <span>Undo</span>
+              <span className="tip-kbd">Ctrl+Z</span>
+            </span>
+          </span>
+
+          <span className="tip-wrap">
+            <button
+              type="button"
+              disabled={!hasDoc || !canRedo}
+              className="dock-icon-btn"
+              aria-label="Redo"
+              onClick={() => {
+                setOpenMenu(null);
+                onRedo();
+              }}
+            >
+              <Icon name="redo" size={16} />
+            </button>
+            <span className="tip" role="tooltip">
+              <span>Redo</span>
+              <span className="tip-kbd">Ctrl+Y</span>
+            </span>
+          </span>
+
+          {hasSeams && (
+            <>
+              <i className="dock-sep" aria-hidden="true" />
+              <button
+                type="button"
+                disabled={!hasDoc}
+                className={`dock-btn ${hasDoc && showSeams ? "on" : ""}`}
+                aria-pressed={showSeams}
+                title="Toggle stitch seam lines and scroll gap markers"
+                onClick={() => {
+                  setOpenMenu(null);
+                  onToggleSeams();
+                }}
+              >
+                <Icon name="seams" size={16} />
+                <span>Seams</span>
+              </button>
+            </>
+          )}
         </div>
 
-        <div className="dock-group" role="group" aria-label="Annotate">
-          {ANNOTATE_TOOLS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              disabled={!hasDoc}
-              className={`dock-btn ${hasDoc && activeTool === t.id ? "on" : ""}`}
-              title={t.tip}
-              aria-pressed={hasDoc && activeTool === t.id}
-              onClick={() => {
-                setOpenMenu(null);
-                onSelectTool(t.id);
-              }}
-            >
-              <Icon name={t.id as IconName} size={16} />
-              <span>{t.label}</span>
-            </button>
-          ))}
+        <div className="dock-tools" role="toolbar" aria-label="Annotation tools">
+          {NAV_TOOLS.map(renderToolIcon)}
+          <i className="dock-sep" aria-hidden="true" />
+          {renderToolIcon({ id: "crop", label: "Crop", key: "C" })}
+          <i className="dock-sep" aria-hidden="true" />
+          {DRAW_TOOLS.map(renderToolIcon)}
 
-          <div className="relative">
-            <button
-              type="button"
-              disabled={!hasDoc}
-              className={`dock-btn ${hasDoc && activeTool === "shapes" ? "on" : ""}`}
-              title="Draw shape (R)"
-              aria-pressed={hasDoc && activeTool === "shapes"}
-              aria-expanded={openMenu === "shapes"}
-              aria-haspopup="menu"
-              onClick={() => {
-                onSelectTool("shapes");
-                setOpenMenu((prev) => (prev === "shapes" ? null : "shapes"));
-              }}
-            >
-              <Icon name="shapes" size={16} />
-              <span>Shapes</span>
-              <Icon name="chev" size={12} />
-            </button>
+          <div className="relative inline-flex">
+            <span className="tip-wrap">
+              <button
+                ref={shapesTriggerRef}
+                type="button"
+                disabled={!hasDoc}
+                className={`dock-icon-btn with-chev ${hasDoc && activeTool === "shapes" ? "on" : ""}`}
+                aria-label="Shapes"
+                aria-pressed={hasDoc && activeTool === "shapes"}
+                aria-expanded={openMenu === "shapes"}
+                aria-haspopup="menu"
+                onClick={() => {
+                  onSelectTool("shapes");
+                  setOpenMenu((prev) => (prev === "shapes" ? null : "shapes"));
+                }}
+              >
+                <Icon name="shapes" size={16} />
+                <Icon name="chev" size={11} />
+              </button>
+              {openMenu !== "shapes" && (
+                <span className="tip" role="tooltip">
+                  <span>Shapes · {activeShape}</span>
+                  <span className="tip-kbd">R</span>
+                </span>
+              )}
+            </span>
+
             {openMenu === "shapes" && hasDoc && (
-              <div className="dock-menu" role="menu" aria-label="Shape options">
+              <div
+                ref={shapesMenuRef}
+                className="dock-menu"
+                role="menu"
+                aria-label="Shape options"
+                onKeyDown={(e) => handleMenuKeyDown(e, () => closeAndReturnFocus("shapes"))}
+              >
                 {SHAPES.map((s) => (
                   <button
                     key={s}
@@ -149,65 +262,46 @@ export function ToolDock({
                     onClick={() => {
                       onSelectShape(s);
                       onSelectTool("shapes");
-                      setOpenMenu(null);
+                      closeAndReturnFocus("shapes");
                     }}
                   >
+                    <Icon name={s} size={15} />
                     <span>{s}</span>
-                    <Icon name={s} size={14} />
+                    {activeShape === s && (
+                      <span className="dock-menu-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
             )}
           </div>
+
+          <i className="dock-sep" aria-hidden="true" />
+          {renderToolIcon({ id: "eraser", label: "Eraser", key: "E" })}
         </div>
 
-        <div className="dock-group" role="group" aria-label="History">
-          <button
-            type="button"
-            disabled={!hasDoc || !canUndo}
-            className="dock-btn"
-            title="Undo (Ctrl+Z)"
-            onClick={() => {
-              setOpenMenu(null);
-              onUndo();
-            }}
-          >
-            <Icon name="undo" size={16} />
-            <span>Undo</span>
-          </button>
-          <button
-            type="button"
-            disabled={!hasDoc || !canRedo}
-            className="dock-btn"
-            title="Redo (Ctrl+Y)"
-            onClick={() => {
-              setOpenMenu(null);
-              onRedo();
-            }}
-          >
-            <Icon name="redo" size={16} />
-            <span>Redo</span>
-          </button>
-        </div>
+        <div className="dock-cell-right" role="group" aria-label="Export">
+          <span className="tip-wrap">
+            <button
+              type="button"
+              disabled={!hasDoc || exporting}
+              className="dock-icon-btn"
+              aria-label="Copy"
+              onClick={() => {
+                setOpenMenu(null);
+                onCopy();
+              }}
+            >
+              <Icon name="copy" size={16} />
+            </button>
+            <span className="tip" role="tooltip">
+              <span>Copy</span>
+              <span className="tip-kbd">Ctrl+C</span>
+            </span>
+          </span>
 
-        <div className="dock-group" role="group" aria-label="Review">
-          <button
-            type="button"
-            disabled={!hasDoc || !hasSeams}
-            className={`dock-btn ${hasDoc && hasSeams && showSeams ? "on" : ""}`}
-            aria-pressed={showSeams}
-            title="Toggle stitch seam lines & scroll gap markers"
-            onClick={() => {
-              setOpenMenu(null);
-              onToggleSeams();
-            }}
-          >
-            <Icon name="seams" size={16} />
-            <span>Seams</span>
-          </button>
-        </div>
-
-        <div className="dock-group" role="group" aria-label="Export">
           <button
             type="button"
             disabled={!hasDoc || exporting}
@@ -219,37 +313,26 @@ export function ToolDock({
             }}
           >
             <Icon name="save" size={16} />
-            <span>Save</span>
+            <span className="dock-action-label">Save</span>
           </button>
+
           <button
             type="button"
             disabled={!hasDoc || exporting}
             className="dock-btn"
-            title="Save stitched image and raw capture frames (Ctrl+Shift+S)"
+            title="Save stitched image and raw frames (Ctrl+Shift+S)"
             onClick={() => {
               setOpenMenu(null);
               onSaveAll();
             }}
           >
             <Icon name="saveall" size={16} />
-            <span>Save All</span>
-          </button>
-          <button
-            type="button"
-            disabled={!hasDoc || exporting}
-            className="dock-btn"
-            title="Copy composite image to clipboard (Ctrl+C)"
-            onClick={() => {
-              setOpenMenu(null);
-              onCopy();
-            }}
-          >
-            <Icon name="copy" size={16} />
-            <span>Copy</span>
+            <span className="dock-action-label">Save All</span>
           </button>
 
-          <div className="relative">
+          <div className="relative inline-flex">
             <button
+              ref={pdfTriggerRef}
               type="button"
               disabled={!hasDoc || exporting}
               className="dock-btn"
@@ -259,20 +342,27 @@ export function ToolDock({
               onClick={() => setOpenMenu((prev) => (prev === "pdf" ? null : "pdf"))}
             >
               <Icon name="pdf" size={16} />
-              <span>Export PDF</span>
-              <Icon name="chev" size={12} />
+              <span className="dock-action-label">Export PDF</span>
+              <Icon name="chev" size={11} />
             </button>
             {openMenu === "pdf" && hasDoc && (
-              <div className="dock-menu" role="menu" aria-label="PDF export mode">
+              <div
+                ref={pdfMenuRef}
+                className="dock-menu align-right"
+                role="menu"
+                aria-label="PDF export mode"
+                onKeyDown={(e) => handleMenuKeyDown(e, () => closeAndReturnFocus("pdf"))}
+              >
                 <button
                   type="button"
                   role="menuitem"
                   className="dock-menu-item"
                   onClick={() => {
-                    setOpenMenu(null);
+                    closeAndReturnFocus("pdf");
                     onExportPdf("continuous");
                   }}
                 >
+                  <Icon name="pdf" size={15} />
                   <span>Continuous PDF</span>
                 </button>
                 <button
@@ -280,10 +370,11 @@ export function ToolDock({
                   role="menuitem"
                   className="dock-menu-item"
                   onClick={() => {
-                    setOpenMenu(null);
+                    closeAndReturnFocus("pdf");
                     onExportPdf("paginated");
                   }}
                 >
+                  <Icon name="pdf" size={15} />
                   <span>Paginated A4</span>
                 </button>
               </div>

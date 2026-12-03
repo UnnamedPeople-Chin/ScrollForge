@@ -1,4 +1,4 @@
-import { Icon } from "../lib/icons";
+import { Icon, type IconName } from "../lib/icons";
 import type { ShapeKind, ToolId } from "../types/studio";
 
 export const INK_SWATCHES: Array<{ hex: string; name: string }> = [
@@ -66,16 +66,19 @@ export function OptionsBar({
 
   return (
     <div className="opts-bar">
-      <span className="font-semibold">{TOOL_LABELS[tool]}</span>
+      <span className="opts-tool-title">
+        <Icon name={tool as IconName} size={16} />
+        <span>{TOOL_LABELS[tool]}</span>
+      </span>
       <i className="divider-v" aria-hidden="true" />
 
       {!hasDoc ? (
-        <span style={{ color: "var(--tx2)" }}>Load or capture an image to start editing</span>
+        <span className="hint">Load or capture an image to start editing</span>
       ) : (
         <>
           {showSwatches && (
             <>
-              <div className="flex items-center gap-2" role="radiogroup" aria-label="Ink color">
+              <div className="flex items-center gap-1" role="radiogroup" aria-label="Ink color">
                 {INK_SWATCHES.map((sw) => (
                   <button
                     key={sw.hex}
@@ -85,9 +88,10 @@ export function OptionsBar({
                     aria-label={sw.name}
                     title={sw.name}
                     className={`swatch ${color === sw.hex ? "on" : ""}`}
-                    style={{ background: sw.hex }}
                     onClick={() => onColorChange(sw.hex)}
-                  />
+                  >
+                    <span className="swatch-dot" style={{ background: sw.hex }} />
+                  </button>
                 ))}
               </div>
               <i className="divider-v" aria-hidden="true" />
@@ -95,27 +99,29 @@ export function OptionsBar({
           )}
 
           {showStepper && (
-            <div className="flex items-center gap-1" style={{ color: "var(--tx2)" }}>
-              <span>{sizeLabel}</span>
-              <button
-                type="button"
-                className="stepper-btn"
-                aria-label={`Decrease ${sizeLabel}`}
-                onClick={() => onSizeChange(Math.max(minSize, size - stepSize))}
-              >
-                <Icon name="minus" size={12} />
-              </button>
-              <b className="mono min-w-[44px] text-center font-medium" style={{ color: "var(--tx)" }}>
-                {size} px
-              </b>
-              <button
-                type="button"
-                className="stepper-btn"
-                aria-label={`Increase ${sizeLabel}`}
-                onClick={() => onSizeChange(Math.min(maxSize, size + stepSize))}
-              >
-                <Icon name="plus" size={12} />
-              </button>
+            <div className="flex flex-none items-center gap-2">
+              <span className="text-[12px]" style={{ color: "var(--tx2)" }}>
+                {sizeLabel}
+              </span>
+              <div className="stepper-seg">
+                <button
+                  type="button"
+                  className="stepper-btn"
+                  aria-label={`Decrease ${sizeLabel}`}
+                  onClick={() => onSizeChange(Math.max(minSize, size - stepSize))}
+                >
+                  <Icon name="minus" size={12} />
+                </button>
+                <b className="mono stepper-val">{size} px</b>
+                <button
+                  type="button"
+                  className="stepper-btn"
+                  aria-label={`Increase ${sizeLabel}`}
+                  onClick={() => onSizeChange(Math.min(maxSize, size + stepSize))}
+                >
+                  <Icon name="plus" size={12} />
+                </button>
+              </div>
             </div>
           )}
 
@@ -138,49 +144,55 @@ export function OptionsBar({
                   </button>
                 ))}
               </div>
-              <span style={{ color: "var(--tx2)" }}>{shape}</span>
+              <span className="hint">{shape}</span>
             </>
           )}
 
           {tool === "select" && (
-            <span style={{ color: "var(--tx2)" }}>
-              {hasSelection ? "1 object selected (drag to move, Del to remove)" : "Click an annotation to select"}
+            <span className="hint">
+              {hasSelection ? "1 object selected · drag to move, Del to remove" : "Click an annotation to select"}
             </span>
           )}
-          {tool === "pan" && <span style={{ color: "var(--tx2)" }}>Drag the canvas to move around</span>}
+          {tool === "pan" && <span className="hint">Drag the canvas or hold Space to pan</span>}
           {tool === "blur" && (
-            <span style={{ color: "var(--tx2)" }}>Drag over sensitive text or regions to pixelate</span>
+            <span className="hint">Drag over sensitive text or regions to pixelate</span>
           )}
           {tool === "crop" && (
-            <span style={{ color: "var(--tx2)" }}>
+            <span className="hint">
               {hasPendingCrop
-                ? "Press Enter or Apply Crop to confirm, Esc to cancel"
+                ? "Double-click or press Enter to apply crop, Esc to cancel"
                 : "Drag across canvas to define the crop bounds"}
             </span>
           )}
           {tool === "eraser" && (
-            <span style={{ color: "var(--tx2)" }}>Click or drag across annotations to remove them</span>
+            <span className="hint">Click or drag across annotations to remove them</span>
           )}
           {tool === "highlight" && (
-            <span style={{ color: "var(--tx2)" }}>Hold Shift while dragging for a straight horizontal highlight</span>
+            <span className="hint">Hold Shift while dragging for a straight horizontal highlight</span>
           )}
-
-          <span className="flex-1" />
+          {tool === "pen" && <span className="hint">Drag to draw freehand</span>}
+          {tool === "text" && <span className="hint">Click to place a note · Shift+Enter for new line</span>}
 
           {tool === "select" && hasSelection && (
             <button type="button" className="opt-btn dg" onClick={onDeleteSelected}>
               <Icon name="eraser" size={14} />
-              <span>Delete Selected</span>
+              <span>Delete</span>
             </button>
           )}
 
           {tool === "crop" && hasPendingCrop && (
             <>
               <button type="button" className="opt-btn" onClick={onCancelCrop}>
-                Cancel Crop
+                <span>Cancel</span>
+                <kbd className="kbd" aria-hidden="true">
+                  Esc
+                </kbd>
               </button>
               <button type="button" className="opt-btn pri" onClick={onApplyCrop}>
-                Apply Crop
+                <span>Apply Crop</span>
+                <kbd className="kbd kbd-onacc" aria-hidden="true">
+                  ↵
+                </kbd>
               </button>
             </>
           )}
