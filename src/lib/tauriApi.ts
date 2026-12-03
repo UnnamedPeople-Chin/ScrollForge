@@ -1,0 +1,175 @@
+import type {
+  AppSettings,
+  CaptureCompletedPayload,
+  CaptureProgressPayload,
+  ImagePayload,
+  LogicalRect,
+  PdfMode,
+  SelectorBackdropPayload,
+} from "../types/studio";
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: unknown;
+  }
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
+}
+
+async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+export async function listenEvent<T>(
+  event: string,
+  handler: (payload: T) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  const { listen } = await import("@tauri-apps/api/event");
+  const unlisten = await listen<T>(event, (ev) => handler(ev.payload));
+  return unlisten;
+}
+
+export async function getSettings(): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("scrollforge_theme") : null;
+    return {
+      theme: saved === "light" ? "light" : "dark",
+      default_export_dir: null,
+      stitch_min_confidence: 0.78,
+    };
+  }
+  return tauriInvoke<AppSettings>("get_settings");
+}
+
+export async function updateSettings(settings: AppSettings): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem("scrollforge_theme", settings.theme);
+    }
+    return settings;
+  }
+  return tauriInvoke<AppSettings>("update_settings", { settings });
+}
+
+export async function beginRegionSelection(): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("Screen capture requires the ScrollForge desktop window.");
+  }
+  await tauriInvoke<void>("begin_region_selection");
+}
+
+export async function getSelectorBackdrop(): Promise<SelectorBackdropPayload> {
+  return tauriInvoke<SelectorBackdropPayload>("get_selector_backdrop");
+}
+
+export async function cancelCapture(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>("cancel_capture");
+}
+
+export async function startScrollCapture(region: LogicalRect): Promise<void> {
+  await tauriInvoke<void>("start_scroll_capture", { region });
+}
+
+export async function getCaptureStatus(): Promise<CaptureProgressPayload> {
+  return tauriInvoke<CaptureProgressPayload>("get_capture_status");
+}
+
+export async function setAutoScroll(enabled: boolean): Promise<CaptureProgressPayload> {
+  return tauriInvoke<CaptureProgressPayload>("set_auto_scroll", { enabled });
+}
+
+export async function manualSnap(): Promise<CaptureProgressPayload> {
+  return tauriInvoke<CaptureProgressPayload>("manual_snap");
+}
+
+export async function finishScrollCapture(): Promise<CaptureCompletedPayload> {
+  return tauriInvoke<CaptureCompletedPayload>("finish_scroll_capture");
+}
+
+export async function openImageDialog(): Promise<ImagePayload | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    multiple: false,
+    filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp"] }],
+  });
+  if (!selected || Array.isArray(selected)) return null;
+  return tauriInvoke<ImagePayload>("open_image_file", { path: selected });
+}
+
+export async function pasteClipboardImage(): Promise<ImagePayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("Clipboard paste requires the desktop runtime or drag-drop an image.");
+  }
+  return tauriInvoke<ImagePayload>("paste_clipboard_image");
+}
+
+export async function saveCompositeDialog(
+  pngBase64: string,
+  defaultName: string,
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    const link = document.createElement("a");
+    link.href = `data:image/png;base64,${pngBase64}`;
+    link.download = defaultName;
+    link.click();
+    return defaultName;
+  }
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const path = await save({
+    defaultPath: defaultName,
+    filters: [
+      { name: "PNG Image", extensions: ["png"] },
+      { name: "JPEG Image", extensions: ["jpg", "jpeg"] },
+      { name: "WebP Image", extensions: ["webp"] },
+    ],
+  });
+  if (!path) return null;
+  return tauriInvoke<string>("save_composite_image", { pngBase64, path });
+}
+
+export async function saveAllFramesDialog(
+  pngBase64: string,
+  prefix: string,
+): Promise<number | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const dir = await open({ directory: true, multiple: false });
+  if (!dir || Array.isArray(dir)) return null;
+  return tauriInvoke<number>("save_all_frames", { pngBase64, dir, prefix });
+}
+
+export async function copyCompositeImage(pngBase64: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await tauriInvoke<void>("copy_composite_image", { pngBase64 });
+}
+
+export async function exportCompositePdfDialog(
+  pngBase64: string,
+  defaultName: string,
+  mode: PdfMode,
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const path = await save({
+    defaultPath: defaultName.replace(/\.[^.]+$/, "") + ".pdf",
+    filters: [{ name: "PDF Document", extensions: ["pdf"] }],
+  });
+  if (!path) return null;
+  return tauriInvoke<string>("export_composite_pdf", { pngBase64, path, mode });
+}

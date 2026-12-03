@@ -1,0 +1,81 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import App from "../App";
+
+describe("ScrollForge Studio App", () => {
+  it("renders empty state with disabled editor/export buttons and toggles theme", () => {
+    render(<App />);
+
+    expect(screen.getByText("No capture loaded yet")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Select/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Save All/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Capture$/i })).toBeEnabled();
+
+    const lightBtn = screen.getByRole("button", { name: "Light" });
+    fireEvent.click(lightBtn);
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    const darkBtn = screen.getByRole("button", { name: "Dark" });
+    fireEvent.click(darkBtn);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+
+  it("switches to loaded state via file upload and exercises tools, menus, seams, and zoom", async () => {
+    const OriginalImage = window.Image;
+    class MockImage {
+      naturalWidth = 720;
+      naturalHeight = 1100;
+      onload: (() => void) | null = null;
+      set src(_val: string) {
+        setTimeout(() => this.onload?.(), 0);
+      }
+    }
+    window.Image = MockImage as unknown as typeof Image;
+
+    const OriginalFileReader = window.FileReader;
+    class MockFileReader {
+      result: string | ArrayBuffer | null = null;
+      onload: (() => void) | null = null;
+      readAsDataURL() {
+        this.result = "data:image/png;base64,AAAA";
+        setTimeout(() => this.onload?.(), 0);
+      }
+    }
+    window.FileReader = MockFileReader as unknown as typeof FileReader;
+
+    try {
+      const { container } = render(<App />);
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+      const file = new File([new Uint8Array([1, 2, 3])], "demo_scroll.png", { type: "image/png" });
+      fireEvent.change(fileInput, { target: { files: [file] } });
+
+      expect(await screen.findByText("demo_scroll.png")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Recapture/i })).toBeEnabled();
+      expect(screen.getByRole("button", { name: /Blur/i })).toBeEnabled();
+
+      // Switch tools and open Shapes dropdown
+      fireEvent.click(screen.getByRole("button", { name: /Blur/i }));
+      expect(screen.getByText(/Drag over sensitive text/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Shapes/i }));
+      const arrowMenuItem = screen.getByRole("menuitemradio", { name: "Arrow" });
+      fireEvent.click(arrowMenuItem);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+      // Open Export PDF dropdown and close via Escape
+      fireEvent.click(screen.getByRole("button", { name: /Export PDF/i }));
+      expect(screen.getByRole("menu", { name: "PDF export mode" })).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+      // Zoom controls
+      fireEvent.click(screen.getByRole("button", { name: "100%" }));
+      expect(screen.getAllByText("100%").length).toBe(2);
+      fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+      expect(screen.getByText("115%")).toBeInTheDocument();
+    } finally {
+      window.Image = OriginalImage;
+      window.FileReader = OriginalFileReader;
+    }
+  });
+});

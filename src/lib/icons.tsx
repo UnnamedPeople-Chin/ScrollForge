@@ -1,0 +1,88 @@
+import type { SVGProps } from "react";
+
+export type IconName =
+  | "select"
+  | "pan"
+  | "crop"
+  | "blur"
+  | "highlight"
+  | "text"
+  | "pen"
+  | "eraser"
+  | "shapes"
+  | "undo"
+  | "redo"
+  | "seams"
+  | "save"
+  | "saveall"
+  | "copy"
+  | "pdf"
+  | "open"
+  | "paste"
+  | "sun"
+  | "moon"
+  | "capture"
+  | "chev"
+  | "minus"
+  | "plus"
+  | "snap"
+  | "Rectangle"
+  | "Ellipse"
+  | "Arrow"
+  | "Line";
+
+const PATHS: Record<IconName, string> = {
+  select: "M4 4l16 6.5-6.5 1.6-1.6 6.5z",
+  pan: "M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.3l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15",
+  crop: "M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2",
+  blur: "M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z",
+  highlight: "m9 11-6 6v3h9l3-3M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4",
+  text: "M4 7V4h16v3M9 20h6M12 4v16",
+  pen: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z",
+  eraser: "m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21M22 21H7M5 11l9 9",
+  shapes: "M3 3h8v8H3zM17 13a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
+  undo: "M3 7v6h6M3 13a9 9 0 1 0 3-7.7L3 8",
+  redo: "M21 7v6h-6M21 13a9 9 0 1 1-3-7.7L21 8",
+  seams: "M3 12h4M10 12h4M17 12h4M5 5h14M5 19h14",
+  save: "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2zM17 21v-8H7v8M7 3v5h8",
+  saveall: "M4 8v11a2 2 0 0 0 2 2h10M8 3h9l3 3v9a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
+  copy: "M8 8h12v12H8zM4 16V4h12",
+  pdf: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h4",
+  open: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  paste: "M9 3h6v4H9zM7 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2",
+  sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
+  moon: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z",
+  capture: "M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 12h10",
+  chev: "m6 9 6 6 6-6",
+  minus: "M5 12h14",
+  plus: "M12 5v14M5 12h14",
+  snap: "M4 8h3l2-3h6l2 3h3v11H4zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z",
+  Rectangle: "M4 6h16v12H4z",
+  Ellipse: "M12 5c4.7 0 8 3 8 7s-3.3 7-8 7-8-3-8-7 3.3-7 8-7z",
+  Arrow: "M5 19L19 5M9 5h10v10",
+  Line: "M5 19L19 5",
+};
+
+interface IconProps extends SVGProps<SVGSVGElement> {
+  name: IconName;
+  size?: number;
+}
+
+export function Icon({ name, size = 16, ...rest }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...rest}
+    >
+      <path d={PATHS[name]} />
+    </svg>
+  );
+}

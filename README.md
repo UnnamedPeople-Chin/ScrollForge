@@ -1,6 +1,8 @@
 # ScrollForge
 
-Open-source Windows scrolling screenshot capture, stitching, and annotation studio built with Python, PySide6, OpenCV, and `mss`.
+Open-source Windows scrolling screenshot capture, stitching, and annotation studio built with **Tauri v2 (Rust + React + TypeScript + Tailwind CSS)**.
+
+> Python v0.1 prototype is archived on branch [`python-v0.1`](https://github.com/UnnamedPeople-Chin/ScrollForge/tree/python-v0.1) (`v0.1.0-python`).
 
 ![ScrollForge Dark Mode](docs/studio-dark.png)
 
@@ -8,42 +10,56 @@ Open-source Windows scrolling screenshot capture, stitching, and annotation stud
 
 ## Features
 
-- **Scrolling & Single-Frame Capture:** Drag to select any screen region across monitors (`F9`), then capture via **Manual Scroll** (auto-captures as you scroll) or **Auto Scroll** (wheel-driven capture until the end of the page).
-- **Overlap Stitching & Gap Detection:** Uses OpenCV template matching (`TM_CCOEFF_NORMED`) with right-edge scrollbar exclusion, sticky header/footer filtering, and seam-gap flagging (`Seams` review overlay).
-- **Non-Destructive Annotation Studio:** `Select` (move/delete), `Pan`, `Crop`, `Blur` (mosaic redaction), `Highlight`, `Text`, `Pen`, `Eraser`, and `Shapes` (`Rectangle`, `Ellipse`, `Arrow`, `Line`) backed by full `Undo`/`Redo` history.
-- **Flexible Export:** Save composite `PNG`/`JPG`/`WebP`, batch export stitched image + all raw frames (`Save All`), copy directly to clipboard (`Ctrl+C`), or export as a continuous single-page or paginated A4 PDF (`Ctrl+E`).
-- **Dual Theme (Dark / Light):** Carbon/Lime dark studio and daylight paper light theme, persisted via `QSettings`.
+- **Scrolling & Single-Frame Capture (`src-tauri/src/capture.rs`):** Multi-monitor region selector (`F9`), self-paced **Manual Scroll** (auto-captures as viewport settles), **Auto Scroll** (`SendInput` wheel scroll + bottom detection), and `WDA_EXCLUDEFROMCAPTURE` so the border frame and HUD never appear inside captured screenshots.
+- **Rust Auto-Stitcher & Seam Review (`src-tauri/src/stitcher.rs`):** Two-stage normalized cross-correlation (NCC) overlap matching with right-edge scrollbar exclusion, sticky header/footer removal, duplicate frame filtering, repeating-pattern tie-breaking, and **Seams** overlay review.
+- **Non-Destructive Canvas Studio (`src/lib/documentModel.ts`, `src/components/CanvasStage.tsx`):** `Select` (move/delete), `Pan`, `Crop`, `Blur` (mosaic pixelation), `Highlight`, `Text` (inline editor), `Pen`, `Eraser`, and `Shapes` (`Rectangle`, `Ellipse`, `Arrow`, `Line`) backed by `Undo`/`Redo` history.
+- **Export Service (`src-tauri/src/exporter.rs`):** Save composite `PNG`/`JPG`/`WebP`/`BMP`, batch export stitched image + all raw frames (`Save All`), copy to system clipboard (`Ctrl+C`), and export PDF in **Continuous** (single long page) or **Paginated A4** mode (`Ctrl+E`).
+- **Dual Theme (Dark / Light):** Carbon/Lime dark studio and daylight paper light theme persisted locally via JSON settings (`src-tauri/src/settings.rs`).
 
 ## Project Structure
 
 ```text
-src/scrollforge/
-├── app.py         # Main window, ribbon groups, shortcuts, dialogs, theme toggle
-├── canvas.py      # Interactive zoomed QWidget canvas & inline annotation tools
-├── capture.py     # Multi-monitor region selector, click-through frame, scroll HUD
-├── document.py    # Non-destructive CanvasDocument model, blur, hit-test, undo/redo
-├── exporter.py    # PNG/JPG/WebP, batch raw-frame export, continuous/A4 PDF writer
-├── icons.py       # HiDPI vector icon renderer
-├── main.py        # CLI / GUI entry point
-├── stitcher.py    # OpenCV vertical scroll stitcher with sticky-bar & gap handling
-└── theme.py       # Dark and Light QSS palette tokens
+ScrollForge/
+├── src/                  # React + TypeScript + Tailwind v4 UI
+│   ├── components/       # HeaderBar, ToolDock, OptionsBar, CanvasStage, OverlayViews
+│   ├── lib/              # documentModel, icons, tauriApi bridge
+│   └── __tests__/        # Vitest + Testing Library suite
+├── src-tauri/            # Rust Tauri v2 backend
+│   └── src/
+│       ├── commands/     # #[tauri::command] IPC handlers
+│       ├── capture.rs    # Win32 GDI BitBlt, SendInput, WDA_EXCLUDEFROMCAPTURE
+│       ├── stitcher.rs   # NCC overlap matcher & sticky chrome detector
+│       ├── exporter.rs   # Image, clipboard, batch frames & pure-Rust PDF writer
+│       └── settings.rs   # Local JSON settings store
+└── docs/                 # PRD, prototype reference & UI screenshots
 ```
 
 ## Quick Start
 
-Requires Python 3.11+ on Windows (with [`uv`](https://docs.astral.sh/uv/) recommended):
+Prerequisites: **Node.js 20+**, **Rust (MSVC toolchain)**, and **WebView2** (pre-installed on Windows 11).
 
 ```powershell
 git clone https://github.com/UnnamedPeople-Chin/ScrollForge.git
 cd ScrollForge
-uv sync
-uv run scrollforge
+npm install
+npm run tauri dev
 ```
 
-Or run directly with `.venv`:
+Build Windows installers (`.msi` / `.exe` NSIS):
 
 ```powershell
-.\.venv\Scripts\python.exe -m scrollforge.main
+npm run tauri build
+```
+
+## Verification Commands
+
+```powershell
+# Frontend typecheck, lint, unit/UI tests, and Vite bundle
+npx tsc --noEmit && npm run lint && npm test && npm run build
+
+# Rust tests and strict Clippy check
+cd src-tauri
+cargo test && cargo clippy -- -D warnings
 ```
 
 ## Keyboard Shortcuts
@@ -58,9 +74,3 @@ Or run directly with `.venv`:
 | `Ctrl+S` / `Ctrl+Shift+S` | Save image / Save All (stitched + raw frames) |
 | `Ctrl+C` / `Ctrl+E` | Copy image / Export continuous PDF |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / Zoom out / Fit to viewport |
-
-## Running Tests
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest -v
-```

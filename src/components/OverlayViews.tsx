@@ -1,0 +1,211 @@
+import { useEffect, useState } from "react";
+import { Icon } from "../lib/icons";
+import {
+  cancelCapture,
+  finishScrollCapture,
+  getCaptureStatus,
+  getSelectorBackdrop,
+  listenEvent,
+  manualSnap,
+  setAutoScroll,
+  startScrollCapture,
+} from "../lib/tauriApi";
+import type { CaptureProgressPayload, SelectorBackdropPayload } from "../types/studio";
+
+export function RegionSelectorView() {
+  const [backdrop, setBackdrop] = useState<SelectorBackdropPayload | null>(null);
+  const [origin, setOrigin] = useState<{ x: number; y: number } | null>(null);
+  const [curr, setCurr] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    getSelectorBackdrop()
+      .then(setBackdrop)
+      .catch(() => cancelCapture());
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        void cancelCapture();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const rect =
+    origin && curr
+      ? {
+          x: Math.round(Math.min(origin.x, curr.x)),
+          y: Math.round(Math.min(origin.y, curr.y)),
+          width: Math.round(Math.abs(curr.x - origin.x)),
+          height: Math.round(Math.abs(curr.y - origin.y)),
+        }
+      : null;
+
+  return (
+    <div
+      className="relative h-screen w-screen overflow-hidden cursor-crosshair select-none"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        void cancelCapture();
+      }}
+      onMouseDown={(e) => {
+        if (e.button !== 0) return;
+        const pt = { x: e.clientX, y: e.clientY };
+        setOrigin(pt);
+        setCurr(pt);
+      }}
+      onMouseMove={(e) => {
+        if (origin) setCurr({ x: e.clientX, y: e.clientY });
+      }}
+      onMouseUp={() => {
+        if (!rect || rect.width < 24 || rect.height < 24) {
+          setOrigin(null);
+          setCurr(null);
+          return;
+        }
+        const screenOffsetX = window.screenX || 0;
+        const screenOffsetY = window.screenY || 0;
+        void startScrollCapture({
+          x: screenOffsetX + rect.x,
+          y: screenOffsetY + rect.y,
+          width: rect.width,
+          height: rect.height,
+        });
+      }}
+    >
+      {backdrop && (
+        <img
+          src={`data:image/png;base64,${backdrop.image_base64}`}
+          alt="Desktop backdrop"
+          className="pointer-events-none h-full w-full object-fill"
+        />
+      )}
+
+      {!rect ? (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{ background: "rgba(11, 11, 11, 0.55)" }}
+        />
+      ) : (
+        <div
+          className="pointer-events-none absolute"
+          style={{
+            left: rect.x,
+            top: rect.y,
+            width: rect.width,
+            height: rect.height,
+            border: "2px dashed #C9F31D",
+            boxShadow: "0 0 0 9999px rgba(11, 11, 11, 0.55)",
+          }}
+        >
+          <span
+            className="mono absolute left-0 -top-7 rounded-md px-2 py-0.5 text-[11px] font-semibold"
+            style={{ background: "#0B0B0B", color: "#C9F31D", border: "1px solid #C9F31D" }}
+          >
+            {rect.width} x {rect.height} px
+          </span>
+        </div>
+      )}
+
+      <div
+        className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 rounded-lg px-4 py-2 text-[12px] font-semibold"
+        style={{ background: "#0B0B0B", color: "#F6FFD9", border: "1px solid #C9F31D" }}
+      >
+        Drag to select capture area · Esc or Right-Click to cancel
+      </div>
+    </div>
+  );
+}
+
+export function RegionBorderView() {
+  return (
+    <div
+      className="h-screen w-screen"
+      style={{
+        background: "transparent",
+        border: "3px solid #C9F31D",
+      }}
+    />
+  );
+}
+
+export function CaptureHudView() {
+  const [status, setStatus] = useState<CaptureProgressPayload>({
+    frames: 1,
+    width: 0,
+    height: 0,
+    auto_scroll: false,
+    reached_bottom: false,
+  });
+
+  useEffect(() => {
+    void getCaptureStatus().then(setStatus).catch(() => {});
+    let unlisten: (() => void) | null = null;
+    void listenEvent<CaptureProgressPayload>("capture-progress", setStatus).then((fn) => {
+      unlisten = fn;
+    });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter") {
+        void finishScrollCapture();
+      } else if (e.key === "Escape") {
+        void cancelCapture();
+      } else if (e.key === " ") {
+        e.preventDefault();
+        void manualSnap();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      if (unlisten) unlisten();
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  return (
+    <div
+      className="flex h-screen w-screen items-center justify-between gap-2 rounded-2xl px-2.5"
+      style={{
+        background: "var(--surf)",
+        border: "1px solid #C9F31D",
+        color: "var(--tx)",
+      }}
+    >
+      <button
+        type="button"
+        className={`ghost-btn ${status.auto_scroll ? "on" : ""}`}
+        aria-pressed={status.auto_scroll}
+        onClick={() => void setAutoScroll(!status.auto_scroll)}
+      >
+        <span className="hud-toggle-pill" />
+        <span>Auto Scroll: {status.auto_scroll ? "ON" : "OFF"}</span>
+      </button>
+
+      <button type="button" className="ghost-btn" onClick={() => void manualSnap()}>
+        <Icon name="snap" size={16} />
+        <span>Snap</span>
+      </button>
+
+      <i className="divider-v" aria-hidden="true" />
+
+      <span className="mono px-2 text-[11px]" style={{ color: "var(--tx2)" }}>
+        Frames: {status.frames} · {status.width}x{status.height}
+        {status.reached_bottom ? " (bottom)" : ""}
+      </span>
+
+      <button
+        type="button"
+        className="cta-btn"
+        style={{ marginLeft: 0 }}
+        onClick={() => void finishScrollCapture()}
+      >
+        Finish &amp; Stitch
+      </button>
+
+      <button type="button" className="opt-btn" onClick={() => void cancelCapture()}>
+        Cancel
+      </button>
+    </div>
+  );
+}

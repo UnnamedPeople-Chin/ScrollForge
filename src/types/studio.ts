@@ -1,0 +1,144 @@
+export type ThemeMode = "dark" | "light";
+
+export type ToolId =
+  | "select"
+  | "pan"
+  | "crop"
+  | "blur"
+  | "highlight"
+  | "text"
+  | "pen"
+  | "eraser"
+  | "shapes";
+
+export type ShapeKind = "Rectangle" | "Ellipse" | "Arrow" | "Line";
+export type PdfMode = "continuous" | "paginated";
+
+export interface SeamGap {
+  frame_index: number;
+  y_position: number;
+  confidence: number;
+}
+
+export interface CropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface StrokeAnnotation {
+  id: string;
+  type: "stroke";
+  kind: "pen" | "highlight";
+  points: Array<{ x: number; y: number }>;
+  color: string;
+  width: number;
+}
+
+export interface ShapeAnnotation {
+  id: string;
+  type: "shape";
+  kind: ShapeKind;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color: string;
+  width: number;
+}
+
+export interface TextAnnotation {
+  id: string;
+  type: "text";
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  fontSize: number;
+}
+
+export interface BlurAnnotation {
+  id: string;
+  type: "blur";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  blockSize: number;
+}
+
+export type AnnotationItem =
+  | StrokeAnnotation
+  | ShapeAnnotation
+  | TextAnnotation
+  | BlurAnnotation;
+
+export interface DocumentSnapshot {
+  annotations: AnnotationItem[];
+  cropRect: CropRect | null;
+}
+
+export interface DocumentState {
+  imageBase64: string;
+  width: number;
+  height: number;
+  filename: string;
+  usedFrames: number;
+  seamYs: number[];
+  gaps: SeamGap[];
+  annotations: AnnotationItem[];
+  cropRect: CropRect | null;
+  undoStack: DocumentSnapshot[];
+  redoStack: DocumentSnapshot[];
+}
+
+export interface AppSettings {
+  theme: ThemeMode;
+  default_export_dir: string | null;
+  stitch_min_confidence: number;
+}
+
+export interface CaptureCompletedPayload {
+  image_base64: string;
+  width: number;
+  height: number;
+  used_frames: number;
+  seam_ys: number[];
+  gaps: SeamGap[];
+  filename: string;
+}
+
+export interface CaptureProgressPayload {
+  frames: number;
+  width: number;
+  height: number;
+  auto_scroll: boolean;
+  reached_bottom: boolean;
+}
+
+export interface VirtualBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface LogicalRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface SelectorBackdropPayload {
+  image_base64: string;
+  bounds: VirtualBounds;
+}
+
+export interface ImagePayload {
+  image_base64: string;
+  width: number;
+  height: number;
+  filename: string;
+}

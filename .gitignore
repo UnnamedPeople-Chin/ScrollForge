@@ -1,12 +1,18 @@
-__pycache__/
-*.py[cod]
-*$py.class
-.venv/
+# Dependencies & Build Outputs
+node_modules/
 dist/
-build/
-*.egg-info/
-.pytest_cache/
-.coverage
+src-tauri/target/
+
+# Logs & OS
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Local screenshots (keep committed docs assets)
 *.png
 !docs/*.png
-!assets/*.png
+!docs/*.html
+!src-tauri/icons/*.png
+
+*.egg-info/
