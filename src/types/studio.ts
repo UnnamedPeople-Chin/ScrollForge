@@ -131,6 +131,17 @@ export interface LogicalRect {
   height: number;
 }
 
+export interface SelectionPayload {
+  rel_x: number;
+  rel_y: number;
+  rel_w: number;
+  rel_h: number;
+  logical_x: number;
+  logical_y: number;
+  logical_w: number;
+  logical_h: number;
+}
+
 export interface SelectorBackdropPayload {
   image_base64: string;
   bounds: VirtualBounds;

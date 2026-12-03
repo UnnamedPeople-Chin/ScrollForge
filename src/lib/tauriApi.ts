@@ -3,8 +3,8 @@ import type {
   CaptureCompletedPayload,
   CaptureProgressPayload,
   ImagePayload,
-  LogicalRect,
   PdfMode,
+  SelectionPayload,
   SelectorBackdropPayload,
 } from "../types/studio";
 
@@ -73,8 +73,13 @@ export async function cancelCapture(): Promise<void> {
   await tauriInvoke<void>("cancel_capture");
 }
 
-export async function startScrollCapture(region: LogicalRect): Promise<void> {
-  await tauriInvoke<void>("start_scroll_capture", { region });
+export async function startScrollCapture(selection: SelectionPayload): Promise<void> {
+  await tauriInvoke<void>("start_scroll_capture", { selection });
+}
+
+export async function takeLatestCapture(): Promise<CaptureCompletedPayload | null> {
+  if (!isTauriRuntime()) return null;
+  return tauriInvoke<CaptureCompletedPayload | null>("take_latest_capture");
 }
 
 export async function getCaptureStatus(): Promise<CaptureProgressPayload> {

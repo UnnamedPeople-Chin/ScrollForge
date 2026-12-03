@@ -59,20 +59,27 @@ pub fn frame_diff_mae(a: &RgbaImage, b: &RgbaImage) -> f32 {
 #[cfg(windows)]
 mod platform {
     use super::*;
+    use std::ffi::c_void;
     use std::mem::size_of;
-    use windows::Win32::Foundation::{HWND, RECT};
+    use std::thread;
+    use windows::Win32::Foundation::{BOOL, HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+    };
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-        MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-        HBITMAP, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY, GetMonitorInfoW,
+        GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+        BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+        GetAsyncKeyState, RegisterHotKey, SendInput, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE,
+        MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_F9,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, SetCursorPos, SetWindowDisplayAffinity, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WINDOW_DISPLAY_AFFINITY,
+        GetMessageW, GetSystemMetrics, SetCursorPos, SetWindowDisplayAffinity, MSG,
+        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        WINDOW_DISPLAY_AFFINITY, WM_HOTKEY,
     };
 
     struct ScreenDcGuard(HDC);
@@ -230,14 +237,70 @@ mod platform {
         }
     }
 
-    pub fn exclude_hwnd_from_capture(hwnd: isize) -> bool {
+    pub fn set_hwnd_capture_excluded(hwnd: isize, excluded: bool) -> bool {
         if hwnd == 0 {
             return false;
         }
         unsafe {
-            // WDA_EXCLUDEFROMCAPTURE = 0x00000011
-            SetWindowDisplayAffinity(HWND(hwnd as _), WINDOW_DISPLAY_AFFINITY(0x0000_0011)).is_ok()
+            // WDA_EXCLUDEFROMCAPTURE = 0x00000011, WDA_NONE = 0x00000000
+            let affinity = if excluded { 0x0000_0011 } else { 0 };
+            SetWindowDisplayAffinity(HWND(hwnd as _), WINDOW_DISPLAY_AFFINITY(affinity)).is_ok()
         }
+    }
+
+    pub fn exclude_hwnd_from_capture(hwnd: isize) -> bool {
+        set_hwnd_capture_excluded(hwnd, true)
+    }
+
+    pub fn disable_dwm_transitions(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let val = BOOL(1);
+            let _ = DwmSetWindowAttribute(
+                HWND(hwnd as _),
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&val as *const BOOL).cast::<c_void>(),
+                size_of::<BOOL>() as u32,
+            );
+        }
+    }
+
+    pub fn dwm_flush() {
+        unsafe {
+            let _ = DwmFlush();
+        }
+    }
+
+    pub fn is_key_pressed(vk: i32) -> bool {
+        unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+    }
+
+    pub fn spawn_global_hotkey_listener<F>(on_capture: F)
+    where
+        F: Fn() + Send + 'static,
+    {
+        thread::spawn(move || unsafe {
+            let _ = RegisterHotKey(
+                HWND::default(),
+                1,
+                MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+                0x53, // S
+            );
+            let _ = RegisterHotKey(
+                HWND::default(),
+                2,
+                HOT_KEY_MODIFIERS(MOD_NOREPEAT.0),
+                u32::from(VK_F9.0),
+            );
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                if msg.message == WM_HOTKEY {
+                    on_capture();
+                }
+            }
+        });
     }
 
     pub fn send_mouse_wheel_at(phys_x: i32, phys_y: i32, delta: i32) {
@@ -291,16 +354,36 @@ mod platform {
         Err("Screen capture is only supported on Windows".to_string())
     }
 
+    pub fn set_hwnd_capture_excluded(_hwnd: isize, _excluded: bool) -> bool {
+        false
+    }
+
     pub fn exclude_hwnd_from_capture(_hwnd: isize) -> bool {
         false
+    }
+
+    pub fn disable_dwm_transitions(_hwnd: isize) {}
+
+    pub fn dwm_flush() {}
+
+    pub fn is_key_pressed(_vk: i32) -> bool {
+        false
+    }
+
+    pub fn spawn_global_hotkey_listener<F>(_on_capture: F)
+    where
+        F: Fn() + Send + 'static,
+    {
     }
 
     pub fn send_mouse_wheel_at(_phys_x: i32, _phys_y: i32, _delta: i32) {}
 }
 
 pub use platform::{
-    exclude_hwnd_from_capture, get_monitor_available_logical_rect, get_scale_for_point,
-    get_virtual_screen_bounds, grab_physical_rgba, send_mouse_wheel_at,
+    disable_dwm_transitions, dwm_flush, exclude_hwnd_from_capture,
+    get_monitor_available_logical_rect, get_scale_for_point, get_virtual_screen_bounds,
+    grab_physical_rgba, is_key_pressed, send_mouse_wheel_at, set_hwnd_capture_excluded,
+    spawn_global_hotkey_listener,
 };
 
 #[cfg(test)]

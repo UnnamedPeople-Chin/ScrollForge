@@ -65,14 +65,20 @@ export function RegionSelectorView() {
           setCurr(null);
           return;
         }
+        const vw = Math.max(1, window.innerWidth);
+        const vh = Math.max(1, window.innerHeight);
         const screenOffsetX = window.screenX || 0;
         const screenOffsetY = window.screenY || 0;
         void startScrollCapture({
-          x: screenOffsetX + rect.x,
-          y: screenOffsetY + rect.y,
-          width: rect.width,
-          height: rect.height,
-        });
+          rel_x: rect.x / vw,
+          rel_y: rect.y / vh,
+          rel_w: rect.width / vw,
+          rel_h: rect.height / vh,
+          logical_x: screenOffsetX + rect.x,
+          logical_y: screenOffsetY + rect.y,
+          logical_w: rect.width,
+          logical_h: rect.height,
+        }).catch(() => cancelCapture());
       }}
     >
       {backdrop && (
@@ -200,11 +206,11 @@ export function CaptureHudView() {
         style={{ marginLeft: 0 }}
         onClick={() => void finishScrollCapture()}
       >
-        Finish &amp; Stitch
+        Finish &amp; Stitch (F10)
       </button>
 
       <button type="button" className="opt-btn" onClick={() => void cancelCapture()}>
-        Cancel
+        Cancel (Esc)
       </button>
     </div>
   );

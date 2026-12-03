@@ -29,6 +29,7 @@ import {
   pasteClipboardImage,
   saveAllFramesDialog,
   saveCompositeDialog,
+  takeLatestCapture,
   updateSettings,
 } from "./lib/tauriApi";
 import type {
@@ -73,6 +74,7 @@ function StudioApp() {
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastLoadedRef = useRef<string | null>(null);
 
   const applyTheme = useCallback((nextTheme: ThemeMode, persist = true) => {
     setTheme(nextTheme);
@@ -149,7 +151,9 @@ function StudioApp() {
     let unlistenDone: (() => void) | null = null;
     let unlistenCancel: (() => void) | null = null;
 
-    void listenEvent<CaptureCompletedPayload>("capture-completed", (payload) => {
+    const applyCaptured = (payload: CaptureCompletedPayload) => {
+      if (lastLoadedRef.current === payload.filename) return;
+      lastLoadedRef.current = payload.filename;
       setCapturing(false);
       loadImagePayload({
         imageBase64: payload.image_base64,
@@ -160,7 +164,21 @@ function StudioApp() {
         seamYs: payload.seam_ys,
         gaps: payload.gaps,
       });
-    }).then((fn) => {
+    };
+
+    const syncLatest = () => {
+      if (!isTauriRuntime()) return;
+      void takeLatestCapture()
+        .then((payload) => {
+          if (payload) applyCaptured(payload);
+        })
+        .catch(() => {});
+    };
+
+    syncLatest();
+    window.addEventListener("focus", syncLatest);
+
+    void listenEvent<CaptureCompletedPayload>("capture-completed", applyCaptured).then((fn) => {
       unlistenDone = fn;
     });
 
@@ -172,6 +190,7 @@ function StudioApp() {
     });
 
     return () => {
+      window.removeEventListener("focus", syncLatest);
       if (unlistenDone) unlistenDone();
       if (unlistenCancel) unlistenCancel();
     };

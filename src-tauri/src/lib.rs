@@ -8,7 +8,9 @@ pub mod stitcher;
 use settings::load_settings;
 use state::{AppState, SessionState};
 use std::sync::Mutex;
-use tauri::Manager;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -22,7 +24,73 @@ pub fn run() {
             let settings_path = config_dir.join("settings.json");
             let loaded = load_settings(&settings_path);
             app.manage(AppState(Mutex::new(SessionState::new(settings_path, loaded))));
+
+            let capture_item = MenuItem::with_id(
+                app,
+                "capture",
+                "Capture Area / Scroll (Ctrl+Shift+S)",
+                true,
+                None::<&str>,
+            )?;
+            let open_item = MenuItem::with_id(app, "open_studio", "Open Studio", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit ScrollForge", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&capture_item, &open_item, &sep, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("scrollforge-tray")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .tooltip("ScrollForge (Left-click or Ctrl+Shift+S to capture)")
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "capture" => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = commands::trigger_region_selection(handle).await;
+                        });
+                    }
+                    "open_studio" => commands::show_main_window(app),
+                    "quit" => {
+                        commands::close_overlay_windows(app);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let handle = tray.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = commands::trigger_region_selection(handle).await;
+                        });
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            tray_builder.build(app)?;
+
+            let hotkey_app = app.handle().clone();
+            capture::spawn_global_hotkey_listener(move || {
+                let h = hotkey_app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = commands::trigger_region_selection(h).await;
+                });
+            });
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
@@ -35,6 +103,7 @@ pub fn run() {
             commands::set_auto_scroll,
             commands::manual_snap,
             commands::finish_scroll_capture,
+            commands::take_latest_capture,
             commands::open_image_file,
             commands::paste_clipboard_image,
             commands::save_composite_image,

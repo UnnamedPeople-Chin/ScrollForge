@@ -1,15 +1,29 @@
 use crate::capture::{CaptureRegion, VirtualBounds};
 use crate::settings::AppSettings;
+use crate::stitcher::SeamGap;
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptureCompletedPayload {
+    pub image_base64: String,
+    pub width: u32,
+    pub height: u32,
+    pub used_frames: usize,
+    pub seam_ys: Vec<u32>,
+    pub gaps: Vec<SeamGap>,
+    pub filename: String,
+}
 
 pub struct SessionState {
     pub raw_frames: Vec<RgbaImage>,
     pub backdrop_png_b64: Option<String>,
     pub backdrop_bounds: Option<VirtualBounds>,
     pub active_region: Option<CaptureRegion>,
+    pub latest_capture: Option<CaptureCompletedPayload>,
     pub capture_running: Arc<AtomicBool>,
     pub auto_scroll: Arc<AtomicBool>,
     pub settings: AppSettings,
@@ -23,6 +37,7 @@ impl SessionState {
             backdrop_png_b64: None,
             backdrop_bounds: None,
             active_region: None,
+            latest_capture: None,
             capture_running: Arc::new(AtomicBool::new(false)),
             auto_scroll: Arc::new(AtomicBool::new(false)),
             settings,
