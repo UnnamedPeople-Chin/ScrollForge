@@ -90,6 +90,10 @@ export async function setAutoScroll(enabled: boolean): Promise<CaptureProgressPa
   return tauriInvoke<CaptureProgressPayload>("set_auto_scroll", { enabled });
 }
 
+export async function setAutoScrollDirection(up: boolean): Promise<CaptureProgressPayload> {
+  return tauriInvoke<CaptureProgressPayload>("set_auto_scroll_direction", { up });
+}
+
 export async function manualSnap(): Promise<CaptureProgressPayload> {
   return tauriInvoke<CaptureProgressPayload>("manual_snap");
 }

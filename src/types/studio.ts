@@ -115,6 +115,7 @@ export interface CaptureProgressPayload {
   width: number;
   height: number;
   auto_scroll: boolean;
+  scroll_up?: boolean;
   reached_bottom: boolean;
   reached_limit?: boolean;
 }

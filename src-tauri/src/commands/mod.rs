@@ -61,6 +61,7 @@ pub struct CaptureProgressPayload {
     pub width: i32,
     pub height: i32,
     pub auto_scroll: bool,
+    pub scroll_up: bool,
     pub reached_bottom: bool,
     pub reached_limit: bool,
 }
@@ -85,6 +86,15 @@ fn emit_capture_failed(app: &AppHandle, message: impl Into<String>) {
 
 pub fn rects_intersect(a: LogicalRect, b: LogicalRect) -> bool {
     a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+pub fn auto_scroll_wheel_delta(logical_h: i32, up: bool) -> i32 {
+    let notches = ((logical_h as f64 * 0.45) / 100.0).floor().max(1.0) as i32;
+    if up {
+        120 * notches
+    } else {
+        -120 * notches
+    }
 }
 
 /// Computes a HUD position `(x, y)` in the same coordinate space as `rect` and `primary_avail`
@@ -457,7 +467,7 @@ async fn setup_scroll_capture_inner(
     };
 
     let running_flag = Arc::new(AtomicBool::new(true));
-    let auto_flag = {
+    let (auto_flag, up_flag) = {
         let state = app.state::<AppState>();
         let mut guard = lock_state(&state);
         guard.phase = CapturePhase::Capturing;
@@ -466,7 +476,8 @@ async fn setup_scroll_capture_inner(
         guard.raw_frames = vec![initial_frame];
         guard.capture_running = Arc::clone(&running_flag);
         guard.auto_scroll.store(false, Ordering::SeqCst);
-        Arc::clone(&guard.auto_scroll)
+        guard.auto_scroll_up.store(false, Ordering::SeqCst);
+        (Arc::clone(&guard.auto_scroll), Arc::clone(&guard.auto_scroll_up))
     };
 
     let border_pad_phys = (3.0 * scale).round().max(3.0) as i32;
@@ -499,7 +510,7 @@ async fn setup_scroll_capture_inner(
     let _ = exclude_overlay_window(&border_win, true);
     let _ = border_win.show();
 
-    let hud_w_logical = 600;
+    let hud_w_logical = 660;
     let hud_h_logical = 54;
     let hud_w_phys = ((hud_w_logical as f64) * scale).round() as i32;
     let hud_h_phys = ((hud_h_logical as f64) * scale).round() as i32;
@@ -560,13 +571,11 @@ async fn setup_scroll_capture_inner(
             width: phys_rect.width,
             height: phys_rect.height,
             auto_scroll: false,
+            scroll_up: false,
             reached_bottom: false,
             reached_limit: false,
         },
     );
-
-    let notches = ((logical_rect.height as f64 * 0.45) / 100.0).floor().max(1.0) as i32;
-    let wheel_delta = -120 * notches;
 
     let app_handle = app.clone();
     thread::spawn(move || {
@@ -712,6 +721,7 @@ async fn setup_scroll_capture_inner(
                             width: phys_rect.width,
                             height: phys_rect.height,
                             auto_scroll: auto_flag.load(Ordering::SeqCst),
+                            scroll_up: up_flag.load(Ordering::SeqCst),
                             reached_bottom: false,
                             reached_limit,
                         },
@@ -744,6 +754,7 @@ async fn setup_scroll_capture_inner(
                                 width: phys_rect.width,
                                 height: phys_rect.height,
                                 auto_scroll: false,
+                                scroll_up: up_flag.load(Ordering::SeqCst),
                                 reached_bottom: true,
                                 reached_limit: false,
                             },
@@ -755,10 +766,12 @@ async fn setup_scroll_capture_inner(
                 if ready_after_append || idle_timeout {
                     last_auto_tick = Instant::now();
                     waiting_for_scroll = true;
+                    let delta =
+                        auto_scroll_wheel_delta(logical_rect.height, up_flag.load(Ordering::SeqCst));
                     send_mouse_wheel_at(
                         phys_rect.x + phys_rect.width / 2,
                         phys_rect.y + phys_rect.height / 2,
-                        wheel_delta,
+                        delta,
                     );
                 }
             } else {
@@ -840,6 +853,7 @@ pub fn get_capture_status(state: State<'_, AppState>) -> Result<CaptureProgressP
         width,
         height,
         auto_scroll: guard.auto_scroll.load(Ordering::SeqCst),
+        scroll_up: guard.auto_scroll_up.load(Ordering::SeqCst),
         reached_bottom: false,
         reached_limit: false,
     })
@@ -862,6 +876,32 @@ pub fn set_auto_scroll(
         width,
         height,
         auto_scroll: enabled,
+        scroll_up: guard.auto_scroll_up.load(Ordering::SeqCst),
+        reached_bottom: false,
+        reached_limit: false,
+    };
+    let _ = app.emit("capture-progress", payload.clone());
+    Ok(payload)
+}
+
+#[tauri::command]
+pub fn set_auto_scroll_direction(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    up: bool,
+) -> Result<CaptureProgressPayload, String> {
+    let guard = lock_state(&state);
+    guard.auto_scroll_up.store(up, Ordering::SeqCst);
+    let (width, height) = guard
+        .active_region
+        .map(|r| (r.physical.width, r.physical.height))
+        .unwrap_or((0, 0));
+    let payload = CaptureProgressPayload {
+        frames: guard.raw_frames.len(),
+        width,
+        height,
+        auto_scroll: guard.auto_scroll.load(Ordering::SeqCst),
+        scroll_up: up,
         reached_bottom: false,
         reached_limit: false,
     };
@@ -902,6 +942,7 @@ pub fn manual_snap(app: AppHandle, state: State<'_, AppState>) -> Result<Capture
         width: region.physical.width,
         height: region.physical.height,
         auto_scroll: guard.auto_scroll.load(Ordering::SeqCst),
+        scroll_up: guard.auto_scroll_up.load(Ordering::SeqCst),
         reached_bottom: false,
         reached_limit: false,
     };
@@ -1182,5 +1223,13 @@ mod tests {
 
         // Full single monitor -> returns None
         assert_eq!(place_hud(avail, avail, &[avail], 600, 54), None);
+    }
+
+    #[test]
+    fn auto_scroll_wheel_delta_direction_and_scale() {
+        assert_eq!(auto_scroll_wheel_delta(300, false), -120);
+        assert_eq!(auto_scroll_wheel_delta(300, true), 120);
+        assert_eq!(auto_scroll_wheel_delta(1000, false), -480);
+        assert_eq!(auto_scroll_wheel_delta(50, true), 120);
     }
 }

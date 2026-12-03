@@ -40,6 +40,7 @@ pub struct SessionState {
     pub latest_capture: Option<CaptureCompletedPayload>,
     pub capture_running: Arc<AtomicBool>,
     pub auto_scroll: Arc<AtomicBool>,
+    pub auto_scroll_up: Arc<AtomicBool>,
     pub settings: AppSettings,
     pub settings_path: PathBuf,
 }
@@ -58,6 +59,7 @@ impl SessionState {
             latest_capture: None,
             capture_running: Arc::new(AtomicBool::new(false)),
             auto_scroll: Arc::new(AtomicBool::new(false)),
+            auto_scroll_up: Arc::new(AtomicBool::new(false)),
             settings,
             settings_path,
         }

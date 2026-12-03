@@ -116,6 +116,7 @@ pub fn run() {
             commands::start_scroll_capture,
             commands::get_capture_status,
             commands::set_auto_scroll,
+            commands::set_auto_scroll_direction,
             commands::manual_snap,
             commands::finish_scroll_capture,
             commands::take_latest_capture,

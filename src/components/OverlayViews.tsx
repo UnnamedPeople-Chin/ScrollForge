@@ -8,6 +8,7 @@ import {
   listenEvent,
   manualSnap,
   setAutoScroll,
+  setAutoScrollDirection,
   startScrollCapture,
 } from "../lib/tauriApi";
 import type { CaptureProgressPayload, SelectorBackdropPayload } from "../types/studio";
@@ -143,6 +144,7 @@ export function CaptureHudView() {
     width: 0,
     height: 0,
     auto_scroll: false,
+    scroll_up: false,
     reached_bottom: false,
   });
 
@@ -198,6 +200,33 @@ export function CaptureHudView() {
         <span className="hud-toggle-pill" />
         <span>Auto Scroll: {status.auto_scroll ? "ON" : "OFF"}</span>
       </button>
+
+      <div className="shape-seg" role="radiogroup" aria-label="Auto scroll direction">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={!status.scroll_up}
+          aria-label="Scroll down"
+          title="Auto scroll down"
+          className={!status.scroll_up ? "on" : ""}
+          onMouseDown={keepUnfocused}
+          onClick={() => void setAutoScrollDirection(false).catch(() => {})}
+        >
+          ↓
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={Boolean(status.scroll_up)}
+          aria-label="Scroll up"
+          title="Auto scroll up"
+          className={status.scroll_up ? "on" : ""}
+          onMouseDown={keepUnfocused}
+          onClick={() => void setAutoScrollDirection(true).catch(() => {})}
+        >
+          ↑
+        </button>
+      </div>
 
       <button
         type="button"
