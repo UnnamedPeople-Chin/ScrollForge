@@ -5,12 +5,15 @@ import {
   createDocument,
   findHitAnnotation,
   getOutputSize,
+  MAX_UNDO,
   pushSnapshot,
   redoDocument,
   removeAnnotations,
+  removeAnnotationsBatch,
   takeSnapshot,
   translateAnnotation,
   undoDocument,
+  zoomStep,
 } from "../lib/documentModel";
 
 describe("documentModel", () => {
@@ -114,5 +117,60 @@ describe("documentModel", () => {
 
     doc = undoDocument(doc);
     expect(findHitAnnotation(doc, 65, 80)?.id).toBe("t1");
+  });
+
+  it("caps undo history at 100 snapshots", () => {
+    let doc = createDocument({ width: 200, height: 200, filename: "cap.png" });
+    for (let i = 0; i < MAX_UNDO + 25; i++) {
+      doc = addAnnotation(doc, {
+        id: `a${i}`,
+        type: "text",
+        x: 10,
+        y: 10,
+        text: `n${i}`,
+        color: "#C9F31D",
+        fontSize: 16,
+      });
+    }
+    expect(doc.undoStack).toHaveLength(MAX_UNDO);
+  });
+
+  it("erases multiple annotations in one batch as a single undo step", () => {
+    let doc = createDocument({ width: 300, height: 300, filename: "erase.png" });
+    doc = addAnnotation(doc, {
+      id: "e1",
+      type: "text",
+      x: 10,
+      y: 10,
+      text: "one",
+      color: "#C9F31D",
+      fontSize: 16,
+    });
+    doc = addAnnotation(doc, {
+      id: "e2",
+      type: "text",
+      x: 50,
+      y: 50,
+      text: "two",
+      color: "#C9F31D",
+      fontSize: 16,
+    });
+    const undoBefore = doc.undoStack.length;
+    const before = takeSnapshot(doc);
+    doc = removeAnnotationsBatch(doc, ["e1", "e2"], before);
+
+    expect(doc.annotations).toHaveLength(0);
+    expect(doc.undoStack).toHaveLength(undoBefore + 1);
+
+    doc = undoDocument(doc);
+    expect(doc.annotations.map((a) => a.id)).toEqual(["e1", "e2"]);
+  });
+
+  it("steps through the zoom preset ladder cleanly", () => {
+    expect(zoomStep(1.0, 1, 800, 1000)).toBe(1.25);
+    expect(zoomStep(1.25, 1, 800, 1000)).toBe(1.5);
+    expect(zoomStep(1.0, -1, 800, 1000)).toBe(0.75);
+    expect(zoomStep(0.1, -1, 800, 1000)).toBe(0.1);
+    expect(zoomStep(4.0, 1, 800, 1000)).toBe(4.0);
   });
 });

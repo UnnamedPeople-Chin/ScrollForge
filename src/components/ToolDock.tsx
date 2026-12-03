@@ -4,6 +4,7 @@ import type { PdfMode, ShapeKind, ToolId } from "../types/studio";
 
 interface ToolDockProps {
   hasDoc: boolean;
+  exporting?: boolean;
   activeTool: ToolId;
   activeShape: ShapeKind;
   canUndo: boolean;
@@ -39,6 +40,7 @@ const SHAPES: ShapeKind[] = ["Rectangle", "Ellipse", "Arrow", "Line"];
 
 export function ToolDock({
   hasDoc,
+  exporting = false,
   activeTool,
   activeShape,
   canUndo,
@@ -123,6 +125,7 @@ export function ToolDock({
               disabled={!hasDoc}
               className={`dock-btn ${hasDoc && activeTool === "shapes" ? "on" : ""}`}
               title="Draw shape (R)"
+              aria-pressed={hasDoc && activeTool === "shapes"}
               aria-expanded={openMenu === "shapes"}
               aria-haspopup="menu"
               onClick={() => {
@@ -207,7 +210,7 @@ export function ToolDock({
         <div className="dock-group" role="group" aria-label="Export">
           <button
             type="button"
-            disabled={!hasDoc}
+            disabled={!hasDoc || exporting}
             className="dock-btn"
             title="Save edited image (Ctrl+S)"
             onClick={() => {
@@ -220,7 +223,7 @@ export function ToolDock({
           </button>
           <button
             type="button"
-            disabled={!hasDoc}
+            disabled={!hasDoc || exporting}
             className="dock-btn"
             title="Save stitched image and raw capture frames (Ctrl+Shift+S)"
             onClick={() => {
@@ -233,7 +236,7 @@ export function ToolDock({
           </button>
           <button
             type="button"
-            disabled={!hasDoc}
+            disabled={!hasDoc || exporting}
             className="dock-btn"
             title="Copy composite image to clipboard (Ctrl+C)"
             onClick={() => {
@@ -248,7 +251,7 @@ export function ToolDock({
           <div className="relative">
             <button
               type="button"
-              disabled={!hasDoc}
+              disabled={!hasDoc || exporting}
               className="dock-btn"
               title="Export PDF (Ctrl+E)"
               aria-expanded={openMenu === "pdf"}

@@ -80,7 +80,6 @@ export interface DocumentSnapshot {
 }
 
 export interface DocumentState {
-  imageBase64: string;
   width: number;
   height: number;
   filename: string;

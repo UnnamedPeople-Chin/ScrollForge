@@ -72,7 +72,48 @@ describe("ScrollForge Studio App", () => {
       fireEvent.click(screen.getByRole("button", { name: "100%" }));
       expect(screen.getAllByText("100%").length).toBe(2);
       fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-      expect(screen.getByText("115%")).toBeInTheDocument();
+      expect(screen.getByText("125%")).toBeInTheDocument();
+    } finally {
+      window.Image = OriginalImage;
+      window.FileReader = OriginalFileReader;
+    }
+  });
+
+  it("ignores tool keyboard shortcuts while focus is in a textarea", async () => {
+    const OriginalImage = window.Image;
+    class MockImage {
+      naturalWidth = 400;
+      naturalHeight = 500;
+      onload: (() => void) | null = null;
+      set src(_val: string) {
+        setTimeout(() => this.onload?.(), 0);
+      }
+    }
+    window.Image = MockImage as unknown as typeof Image;
+
+    const OriginalFileReader = window.FileReader;
+    class MockFileReader {
+      result: string | ArrayBuffer | null = null;
+      onload: (() => void) | null = null;
+      readAsDataURL() {
+        this.result = "data:image/png;base64,AAAA";
+        setTimeout(() => this.onload?.(), 0);
+      }
+    }
+    window.FileReader = MockFileReader as unknown as typeof FileReader;
+
+    try {
+      const { container } = render(<App />);
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+      const file = new File([new Uint8Array([1, 2, 3])], "keys.png", { type: "image/png" });
+      fireEvent.change(fileInput, { target: { files: [file] } });
+      expect(await screen.findByText("keys.png")).toBeInTheDocument();
+
+      const ta = document.createElement("textarea");
+      container.appendChild(ta);
+      ta.focus();
+      fireEvent.keyDown(ta, { key: "b" });
+      expect(screen.queryByText(/Drag over sensitive text/i)).not.toBeInTheDocument();
     } finally {
       window.Image = OriginalImage;
       window.FileReader = OriginalFileReader;

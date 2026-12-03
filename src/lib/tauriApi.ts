@@ -98,6 +98,13 @@ export async function finishScrollCapture(): Promise<CaptureCompletedPayload> {
   return tauriInvoke<CaptureCompletedPayload>("finish_scroll_capture");
 }
 
+export async function openImageFile(path: string): Promise<ImagePayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("Opening files by path requires the desktop runtime.");
+  }
+  return tauriInvoke<ImagePayload>("open_image_file", { path });
+}
+
 export async function openImageDialog(): Promise<ImagePayload | null> {
   if (!isTauriRuntime()) {
     return null;
@@ -108,7 +115,7 @@ export async function openImageDialog(): Promise<ImagePayload | null> {
     filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp"] }],
   });
   if (!selected || Array.isArray(selected)) return null;
-  return tauriInvoke<ImagePayload>("open_image_file", { path: selected });
+  return openImageFile(selected);
 }
 
 export async function pasteClipboardImage(): Promise<ImagePayload> {
@@ -157,7 +164,7 @@ export async function saveAllFramesDialog(
 
 export async function copyCompositeImage(pngBase64: string): Promise<void> {
   if (!isTauriRuntime()) {
-    return;
+    throw new Error("Clipboard copy requires the desktop runtime.");
   }
   await tauriInvoke<void>("copy_composite_image", { pngBase64 });
 }

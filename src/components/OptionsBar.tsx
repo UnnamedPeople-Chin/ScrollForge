@@ -1,14 +1,16 @@
 import { Icon } from "../lib/icons";
 import type { ShapeKind, ToolId } from "../types/studio";
 
-export const INK_COLORS = [
-  "#FF6B5B",
-  "#C9F31D",
-  "#4DC4FF",
-  "#FFC83D",
-  "#F6FFD9",
-  "#0B0B0B",
+export const INK_SWATCHES: Array<{ hex: string; name: string }> = [
+  { hex: "#FF6B5B", name: "Coral" },
+  { hex: "#C9F31D", name: "Lime" },
+  { hex: "#4DC4FF", name: "Sky" },
+  { hex: "#FFC83D", name: "Amber" },
+  { hex: "#F6FFD9", name: "Paper" },
+  { hex: "#0B0B0B", name: "Carbon" },
 ];
+
+export const INK_COLORS = INK_SWATCHES.map((s) => s.hex);
 
 const TOOL_LABELS: Record<ToolId, string> = {
   select: "Select",
@@ -58,6 +60,9 @@ export function OptionsBar({
   const showSwatches = ["highlight", "text", "pen", "shapes"].includes(tool);
   const showStepper = ["highlight", "text", "pen", "shapes", "blur"].includes(tool);
   const sizeLabel = tool === "text" ? "Font" : tool === "blur" ? "Block" : "Stroke";
+  const minSize = tool === "blur" || tool === "text" ? 12 : tool === "highlight" ? 6 : 1;
+  const maxSize = tool === "text" || tool === "highlight" ? 64 : 36;
+  const stepSize = tool === "blur" || tool === "text" || tool === "highlight" ? 2 : 1;
 
   return (
     <div className="opts-bar">
@@ -71,16 +76,17 @@ export function OptionsBar({
           {showSwatches && (
             <>
               <div className="flex items-center gap-2" role="radiogroup" aria-label="Ink color">
-                {INK_COLORS.map((hex) => (
+                {INK_SWATCHES.map((sw) => (
                   <button
-                    key={hex}
+                    key={sw.hex}
                     type="button"
                     role="radio"
-                    aria-checked={color === hex}
-                    aria-label={`Ink color ${hex}`}
-                    className={`swatch ${color === hex ? "on" : ""}`}
-                    style={{ background: hex }}
-                    onClick={() => onColorChange(hex)}
+                    aria-checked={color === sw.hex}
+                    aria-label={sw.name}
+                    title={sw.name}
+                    className={`swatch ${color === sw.hex ? "on" : ""}`}
+                    style={{ background: sw.hex }}
+                    onClick={() => onColorChange(sw.hex)}
                   />
                 ))}
               </div>
@@ -95,7 +101,7 @@ export function OptionsBar({
                 type="button"
                 className="stepper-btn"
                 aria-label={`Decrease ${sizeLabel}`}
-                onClick={() => onSizeChange(Math.max(1, size - 1))}
+                onClick={() => onSizeChange(Math.max(minSize, size - stepSize))}
               >
                 <Icon name="minus" size={12} />
               </button>
@@ -106,7 +112,7 @@ export function OptionsBar({
                 type="button"
                 className="stepper-btn"
                 aria-label={`Increase ${sizeLabel}`}
-                onClick={() => onSizeChange(Math.min(32, size + 1))}
+                onClick={() => onSizeChange(Math.min(maxSize, size + stepSize))}
               >
                 <Icon name="plus" size={12} />
               </button>

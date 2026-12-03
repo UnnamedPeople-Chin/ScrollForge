@@ -10,6 +10,31 @@ import type {
   TextAnnotation,
 } from "../types/studio";
 
+export const MAX_UNDO = 100;
+export const MAX_CANVAS_SIDE = 32000;
+export const MAX_CANVAS_AREA = 200_000_000;
+export const ZOOM_LADDER = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const;
+
+export function clampZoom(z: number, activeW = 1, activeH = 1): number {
+  const maxByW = MAX_CANVAS_SIDE / Math.max(1, activeW);
+  const maxByH = MAX_CANVAS_SIDE / Math.max(1, activeH);
+  const maxZ = Math.max(0.05, Math.min(4, maxByW, maxByH));
+  return Math.max(0.05, Math.min(maxZ, z));
+}
+
+export function zoomStep(current: number, dir: 1 | -1, activeW = 1, activeH = 1): number {
+  const eps = 0.005;
+  if (dir > 0) {
+    const next = ZOOM_LADDER.find((v) => v > current + eps) ?? ZOOM_LADDER[ZOOM_LADDER.length - 1];
+    return clampZoom(next, activeW, activeH);
+  }
+  let prev: number = ZOOM_LADDER[0];
+  for (const v of ZOOM_LADDER) {
+    if (v < current - eps) prev = v;
+  }
+  return clampZoom(prev, activeW, activeH);
+}
+
 export function newAnnotationId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID().slice(0, 10);
@@ -18,7 +43,7 @@ export function newAnnotationId(): string {
 }
 
 export function createDocument(params: {
-  imageBase64: string;
+  imageBase64?: string;
   width: number;
   height: number;
   filename: string;
@@ -27,7 +52,6 @@ export function createDocument(params: {
   gaps?: SeamGap[];
 }): DocumentState {
   return {
-    imageBase64: params.imageBase64,
     width: params.width,
     height: params.height,
     filename: params.filename,
@@ -58,7 +82,7 @@ export function takeSnapshot(doc: DocumentState): DocumentSnapshot {
 export function pushSnapshot(doc: DocumentState, snap?: DocumentSnapshot): DocumentState {
   return {
     ...doc,
-    undoStack: [...doc.undoStack, snap ?? takeSnapshot(doc)],
+    undoStack: [...doc.undoStack, snap ?? takeSnapshot(doc)].slice(-MAX_UNDO),
     redoStack: [],
   };
 }
@@ -71,12 +95,32 @@ export function addAnnotation(doc: DocumentState, ann: AnnotationItem): Document
   };
 }
 
-export function removeAnnotations(doc: DocumentState, ids: string[]): DocumentState {
+export function removeAnnotations(
+  doc: DocumentState,
+  ids: string[],
+  recordHistory = true,
+): DocumentState {
   const idSet = new Set(ids);
   if (!doc.annotations.some((a) => idSet.has(a.id))) {
     return doc;
   }
-  const withSnap = pushSnapshot(doc);
+  const base = recordHistory ? pushSnapshot(doc) : doc;
+  return {
+    ...base,
+    annotations: base.annotations.filter((a) => !idSet.has(a.id)),
+  };
+}
+
+export function removeAnnotationsBatch(
+  doc: DocumentState,
+  ids: string[],
+  before: DocumentSnapshot,
+): DocumentState {
+  const idSet = new Set(ids);
+  if (!doc.annotations.some((a) => idSet.has(a.id))) {
+    return doc;
+  }
+  const withSnap = pushSnapshot(doc, before);
   return {
     ...withSnap,
     annotations: withSnap.annotations.filter((a) => !idSet.has(a.id)),
@@ -110,7 +154,7 @@ export function translateAnnotation(
     }
     return { ...ann, x: ann.x + dx, y: ann.y + dy };
   });
-  return changed ? { ...doc, annotations } : doc;
+  return changed ? { ...doc, annotations, redoStack: [] } : doc;
 }
 
 export function applyCrop(doc: DocumentState, rect: CropRect): DocumentState {
@@ -150,7 +194,7 @@ export function redoDocument(doc: DocumentState): DocumentState {
     ...doc,
     annotations: next.annotations.map(cloneAnnotation),
     cropRect: next.cropRect ? { ...next.cropRect } : null,
-    undoStack: [...doc.undoStack, takeSnapshot(doc)],
+    undoStack: [...doc.undoStack, takeSnapshot(doc)].slice(-MAX_UNDO),
     redoStack: doc.redoStack.slice(0, -1),
   };
 }
@@ -269,10 +313,10 @@ export function findHitAnnotation(doc: DocumentState, x: number, y: number): Ann
 export function drawAnnotationOnContext(
   ctx: CanvasRenderingContext2D,
   ann: AnnotationItem,
-  sourceCanvas?: HTMLCanvasElement,
+  sourceImage?: HTMLImageElement | HTMLCanvasElement,
 ): void {
   if (ann.type === "blur") {
-    drawBlur(ctx, ann, sourceCanvas);
+    drawBlur(ctx, ann, sourceImage);
     return;
   }
   if (ann.type === "stroke") {
@@ -286,33 +330,53 @@ export function drawAnnotationOnContext(
   drawText(ctx, ann);
 }
 
-function drawBlur(
-  ctx: CanvasRenderingContext2D,
+export function buildBlurTile(
+  sourceImage: HTMLImageElement | HTMLCanvasElement,
   ann: BlurAnnotation,
-  sourceCanvas?: HTMLCanvasElement,
-): void {
-  if (!sourceCanvas) return;
+  docWidth: number,
+  docHeight: number,
+): { canvas: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null {
   const x = Math.max(0, Math.round(Math.min(ann.x, ann.x + ann.w)));
   const y = Math.max(0, Math.round(Math.min(ann.y, ann.y + ann.h)));
-  const w = Math.min(sourceCanvas.width - x, Math.round(Math.abs(ann.w)));
-  const h = Math.min(sourceCanvas.height - y, Math.round(Math.abs(ann.h)));
-  if (w < 2 || h < 2) return;
+  const w = Math.min(docWidth - x, Math.round(Math.abs(ann.w)));
+  const h = Math.min(docHeight - y, Math.round(Math.abs(ann.h)));
+  if (w < 2 || h < 2) return null;
 
-  const block = Math.max(4, ann.blockSize);
+  const block = Math.max(12, ann.blockSize);
   const smallW = Math.max(1, Math.floor(w / block));
   const smallH = Math.max(1, Math.floor(h / block));
 
-  const tmp = document.createElement("canvas");
-  tmp.width = smallW;
-  tmp.height = smallH;
-  const tctx = tmp.getContext("2d");
-  if (!tctx) return;
-  tctx.imageSmoothingEnabled = true;
-  tctx.drawImage(sourceCanvas, x, y, w, h, 0, 0, smallW, smallH);
+  const small = document.createElement("canvas");
+  small.width = smallW;
+  small.height = smallH;
+  const sctx = small.getContext("2d");
+  if (!sctx) return null;
+  sctx.imageSmoothingEnabled = true;
+  sctx.drawImage(sourceImage, x, y, w, h, 0, 0, smallW, smallH);
 
+  const tile = document.createElement("canvas");
+  tile.width = w;
+  tile.height = h;
+  const tctx = tile.getContext("2d");
+  if (!tctx) return null;
+  tctx.imageSmoothingEnabled = false;
+  tctx.drawImage(small, 0, 0, smallW, smallH, 0, 0, w, h);
+  return { canvas: tile, x, y, w, h };
+}
+
+function drawBlur(
+  ctx: CanvasRenderingContext2D,
+  ann: BlurAnnotation,
+  sourceImage?: HTMLImageElement | HTMLCanvasElement,
+): void {
+  if (!sourceImage) return;
+  const srcW = sourceImage instanceof HTMLImageElement ? sourceImage.naturalWidth || sourceImage.width : sourceImage.width;
+  const srcH = sourceImage instanceof HTMLImageElement ? sourceImage.naturalHeight || sourceImage.height : sourceImage.height;
+  const built = buildBlurTile(sourceImage, ann, srcW, srcH);
+  if (!built) return;
   ctx.save();
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(tmp, 0, 0, smallW, smallH, x, y, w, h);
+  ctx.drawImage(built.canvas, built.x, built.y, built.w, built.h);
   ctx.restore();
 }
 
@@ -324,7 +388,12 @@ function drawStroke(ctx: CanvasRenderingContext2D, ann: StrokeAnnotation): void 
   ctx.lineWidth = ann.width;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  ctx.globalAlpha = ann.kind === "highlight" ? 0.36 : 1.0;
+  if (ann.kind === "highlight") {
+    ctx.globalAlpha = 0.36;
+    ctx.globalCompositeOperation = "multiply";
+  } else {
+    ctx.globalAlpha = 1.0;
+  }
 
   if (ann.points.length === 1) {
     ctx.beginPath();
@@ -417,7 +486,7 @@ export function renderFullAnnotatedCanvas(
 
   ctx.drawImage(baseImage, 0, 0, doc.width, doc.height);
   for (const ann of doc.annotations) {
-    drawAnnotationOnContext(ctx, ann, full);
+    drawAnnotationOnContext(ctx, ann, baseImage);
   }
   return full;
 }
@@ -426,8 +495,15 @@ export function exportCompositePngBase64(
   baseImage: HTMLImageElement,
   doc: DocumentState,
 ): string {
-  const full = renderFullAnnotatedCanvas(baseImage, doc);
   const active = getActiveRect(doc);
+  if (
+    active.w > MAX_CANVAS_SIDE ||
+    active.h > MAX_CANVAS_SIDE ||
+    active.w * active.h > MAX_CANVAS_AREA
+  ) {
+    throw new Error("Image too large to export");
+  }
+  const full = renderFullAnnotatedCanvas(baseImage, doc);
   const out = document.createElement("canvas");
   out.width = active.w;
   out.height = active.h;
@@ -435,5 +511,9 @@ export function exportCompositePngBase64(
   if (octx) {
     octx.drawImage(full, active.x, active.y, active.w, active.h, 0, 0, active.w, active.h);
   }
-  return out.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
+  const dataUrl = out.toDataURL("image/png");
+  if (!dataUrl || dataUrl === "data:,") {
+    throw new Error("Image too large to export");
+  }
+  return dataUrl.replace(/^data:image\/png;base64,/, "");
 }

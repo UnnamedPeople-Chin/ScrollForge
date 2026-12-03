@@ -9,6 +9,7 @@ if (typeof HTMLCanvasElement !== "undefined") {
       restore: () => {},
       scale: () => {},
       translate: () => {},
+      setTransform: () => {},
       drawImage: () => {},
       fillRect: () => {},
       strokeRect: () => {},

@@ -1,15 +1,16 @@
 import { Icon } from "../lib/icons";
 
 interface EmptyStateProps {
+  dragActive?: boolean;
   onCapture: () => void;
   onOpen: () => void;
   onPaste: () => void;
 }
 
-export function EmptyState({ onCapture, onOpen, onPaste }: EmptyStateProps) {
+export function EmptyState({ dragActive = false, onCapture, onOpen, onPaste }: EmptyStateProps) {
   return (
     <div className="m-auto flex items-center justify-center">
-      <div className="empty-card">
+      <div className={`empty-card ${dragActive ? "drag-over" : ""}`}>
         <div className="empty-icon">
           <Icon name="capture" size={26} />
         </div>
