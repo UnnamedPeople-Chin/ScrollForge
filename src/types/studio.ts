@@ -92,10 +92,20 @@ export interface DocumentState {
   redoStack: DocumentSnapshot[];
 }
 
+export type AutoScrollSpeed = "slow" | "normal" | "fast";
+
 export interface AppSettings {
   theme: ThemeMode;
   default_export_dir: string | null;
   stitch_min_confidence: number;
+  auto_scroll_speed: AutoScrollSpeed;
+  launch_on_startup: boolean;
+}
+
+export interface SessionFramesMeta {
+  total_frames: number;
+  dropped_indices: number[];
+  overlap_nudges: Record<number, number>;
 }
 
 export interface CaptureCompletedPayload {

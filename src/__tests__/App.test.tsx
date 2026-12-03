@@ -9,6 +9,7 @@ describe("ScrollForge Studio App", () => {
     expect(screen.getByText("No capture yet")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Select/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /Save All/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Pin to screen/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /^Capture$/i })).toBeEnabled();
 
     const lightBtn = screen.getByRole("button", { name: "Light" });
@@ -18,6 +19,30 @@ describe("ScrollForge Studio App", () => {
     const darkBtn = screen.getByRole("button", { name: "Dark" });
     fireEvent.click(darkBtn);
     expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+
+  it("opens and saves settings modal with keyboard Escape close", async () => {
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+
+    const fastBtn = screen.getByRole("radio", { name: "Fast" });
+    fireEvent.click(fastBtn);
+    expect(fastBtn).toHaveAttribute("aria-checked", "true");
+
+    const startupSwitch = screen.getByRole("switch", { name: "Launch on Windows startup" });
+    fireEvent.click(startupSwitch);
+    expect(startupSwitch).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText("Settings saved")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("switches to loaded state via file upload and exercises tools, menus, seams, and zoom", async () => {
@@ -52,6 +77,7 @@ describe("ScrollForge Studio App", () => {
       expect(await screen.findByText("demo_scroll.png")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /Recapture/i })).toBeEnabled();
       expect(screen.getByRole("button", { name: /Blur/i })).toBeEnabled();
+      expect(screen.getByRole("button", { name: /Pin to screen/i })).toBeEnabled();
 
       // Switch tools and open Shapes dropdown
       fireEvent.click(screen.getByRole("button", { name: /Blur/i }));

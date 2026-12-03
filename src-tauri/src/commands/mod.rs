@@ -2,6 +2,7 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::Local;
 use image::{ImageFormat, RgbaImage};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
@@ -24,7 +25,9 @@ use crate::exporter::{
     save_all_session, save_png_bytes_as,
 };
 use crate::settings::{save_settings, AppSettings};
-use crate::state::{AppState, CaptureCompletedPayload, CapturePhase, SessionState};
+use crate::state::{
+    AppState, CaptureCompletedPayload, CapturePhase, ImagePayload, SessionState,
+};
 use crate::stitcher::{ScrollStitcher, MAX_OUTPUT_H};
 
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
@@ -48,11 +51,10 @@ pub struct SelectorBackdropPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ImagePayload {
-    pub image_base64: String,
-    pub width: u32,
-    pub height: u32,
-    pub filename: String,
+pub struct SessionFramesMeta {
+    pub total_frames: usize,
+    pub dropped_indices: Vec<usize>,
+    pub overlap_nudges: HashMap<usize, i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,13 +90,26 @@ pub fn rects_intersect(a: LogicalRect, b: LogicalRect) -> bool {
     a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
 }
 
-pub fn auto_scroll_wheel_delta(logical_h: i32, up: bool) -> i32 {
-    let notches = ((logical_h as f64 * 0.45) / 100.0).floor().max(1.0) as i32;
+pub fn auto_scroll_profile(speed: &str) -> (u64, f64) {
+    match speed {
+        "slow" => (360, 0.30),
+        "fast" => (140, 0.60),
+        _ => (220, 0.45),
+    }
+}
+
+pub fn auto_scroll_wheel_delta_with_speed(logical_h: i32, up: bool, speed: &str) -> i32 {
+    let (_, ratio) = auto_scroll_profile(speed);
+    let notches = ((logical_h as f64 * ratio) / 100.0).floor().max(1.0) as i32;
     if up {
         120 * notches
     } else {
         -120 * notches
     }
+}
+
+pub fn auto_scroll_wheel_delta(logical_h: i32, up: bool) -> i32 {
+    auto_scroll_wheel_delta_with_speed(logical_h, up, "normal")
 }
 
 /// Computes a HUD position `(x, y)` in the same coordinate space as `rect` and `primary_avail`
@@ -287,6 +302,9 @@ pub fn update_settings(
 ) -> Result<AppSettings, String> {
     let mut guard = lock_state(&state);
     let clean = settings.normalized();
+    if clean.launch_on_startup != guard.settings.launch_on_startup {
+        crate::settings::apply_launch_on_startup(clean.launch_on_startup)?;
+    }
     save_settings(&guard.settings_path, &clean)?;
     guard.settings = clean.clone();
     Ok(clean)
@@ -730,8 +748,14 @@ async fn setup_scroll_capture_inner(
             }
 
             if auto_flag.load(Ordering::SeqCst) {
+                let speed = {
+                    let state_ref = app_handle.state::<AppState>();
+                    let guard = lock_state(&state_ref);
+                    guard.settings.auto_scroll_speed.clone()
+                };
+                let (tick_ms, _) = auto_scroll_profile(&speed);
                 let ready_after_append =
-                    !waiting_for_scroll && last_auto_tick.elapsed() >= Duration::from_millis(220);
+                    !waiting_for_scroll && last_auto_tick.elapsed() >= Duration::from_millis(tick_ms);
                 let idle_timeout =
                     waiting_for_scroll && last_auto_tick.elapsed() >= Duration::from_millis(800);
 
@@ -766,8 +790,11 @@ async fn setup_scroll_capture_inner(
                 if ready_after_append || idle_timeout {
                     last_auto_tick = Instant::now();
                     waiting_for_scroll = true;
-                    let delta =
-                        auto_scroll_wheel_delta(logical_rect.height, up_flag.load(Ordering::SeqCst));
+                    let delta = auto_scroll_wheel_delta_with_speed(
+                        logical_rect.height,
+                        up_flag.load(Ordering::SeqCst),
+                        &speed,
+                    );
                     send_mouse_wheel_at(
                         phys_rect.x + phys_rect.width / 2,
                         phys_rect.y + phys_rect.height / 2,
@@ -1044,6 +1071,9 @@ async fn finish_inner(app: AppHandle) -> Result<CaptureCompletedPayload, String>
         let state = app.state::<AppState>();
         let mut guard = lock_state(&state);
         guard.raw_frames = final_frames;
+        guard.last_stitch_scale = scale;
+        guard.dropped_frame_indices.clear();
+        guard.overlap_nudges.clear();
         guard.latest_capture = Some(payload.clone());
         guard.phase = CapturePhase::Idle;
         guard.active_region = None;
@@ -1222,6 +1252,153 @@ pub fn reveal_in_folder(path: String) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+pub async fn pin_composite_image(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    png_base64: String,
+    width: u32,
+    height: u32,
+    filename: String,
+) -> Result<String, String> {
+    let png_bytes = decode_b64_png(&png_base64)?;
+    let clean_b64 = B64.encode(png_bytes);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let label = format!("pin-{stamp}");
+
+    {
+        let mut guard = lock_state(&state);
+        guard.pinned_images.insert(
+            label.clone(),
+            ImagePayload {
+                image_base64: clean_b64,
+                width: width.max(1),
+                height: height.max(1),
+                filename: filename.clone(),
+            },
+        );
+    }
+
+    let w = width.max(1) as f64;
+    let h = height.max(1) as f64;
+    let max_w = 560.0;
+    let max_h = 640.0;
+    let scale = (max_w / w).min(max_h / h).min(1.0);
+    let win_w = (w * scale).round().clamp(220.0, max_w);
+    let win_h = (h * scale).round().clamp(160.0, max_h);
+
+    let url = WebviewUrl::App(format!("index.html#/pin?id={label}").into());
+    if let Err(err) = WebviewWindowBuilder::new(&app, &label, url)
+        .title(format!("Pin · {filename}"))
+        .decorations(false)
+        .always_on_top(true)
+        .resizable(true)
+        .inner_size(win_w, win_h)
+        .min_inner_size(180.0, 140.0)
+        .build()
+    {
+        let mut guard = lock_state(&state);
+        guard.pinned_images.remove(&label);
+        return Err(format!("Failed to create pinned window: {err}"));
+    }
+
+    Ok(label)
+}
+
+#[tauri::command]
+pub fn get_pinned_image(state: State<'_, AppState>, id: String) -> Result<ImagePayload, String> {
+    let guard = lock_state(&state);
+    guard
+        .pinned_images
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| "Pinned image not found".to_string())
+}
+
+#[tauri::command]
+pub fn get_session_frames_meta(state: State<'_, AppState>) -> Result<SessionFramesMeta, String> {
+    let guard = lock_state(&state);
+    Ok(SessionFramesMeta {
+        total_frames: guard.raw_frames.len(),
+        dropped_indices: guard.dropped_frame_indices.clone(),
+        overlap_nudges: guard.overlap_nudges.clone(),
+    })
+}
+
+#[tauri::command]
+pub fn restitch_session(
+    state: State<'_, AppState>,
+    dropped_indices: Vec<usize>,
+    overlap_nudges: HashMap<usize, i32>,
+) -> Result<CaptureCompletedPayload, String> {
+    let (raw_frames, scale, min_conf, prev_name) = {
+        let guard = lock_state(&state);
+        if guard.raw_frames.is_empty() {
+            return Err("No captured frames available to restitch".to_string());
+        }
+        let name = guard
+            .latest_capture
+            .as_ref()
+            .map(|c| c.filename.clone())
+            .unwrap_or_else(|| {
+                format!(
+                    "ScrollForge_capture_{}.png",
+                    Local::now().format("%Y-%m-%d_%H-%M-%S")
+                )
+            });
+        (
+            guard.raw_frames.clone(),
+            guard.last_stitch_scale,
+            guard.settings.stitch_min_confidence,
+            name,
+        )
+    };
+
+    let filtered: Vec<RgbaImage> = raw_frames
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| !dropped_indices.contains(idx))
+        .map(|(_, f)| f.clone())
+        .collect();
+    if filtered.is_empty() {
+        return Err("Cannot drop every captured frame".to_string());
+    }
+
+    let mut stitcher = ScrollStitcher::with_scale(scale);
+    stitcher.min_confidence = min_conf;
+    let res = stitcher.stitch_with_overrides(&filtered, &overlap_nudges)?;
+    let (w, h) = res.image.dimensions();
+    let png_bytes = encode_rgba_as_png(&res.image)?;
+
+    let capture_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos().to_string())
+        .unwrap_or_else(|_| prev_name.clone());
+    let payload = CaptureCompletedPayload {
+        id: capture_id,
+        image_base64: B64.encode(png_bytes),
+        width: w,
+        height: h,
+        used_frames: res.used_frames,
+        seam_ys: res.seam_ys,
+        gaps: res.gaps,
+        filename: prev_name,
+        reached_limit: res.reached_limit,
+    };
+
+    {
+        let mut guard = lock_state(&state);
+        guard.dropped_frame_indices = dropped_indices;
+        guard.overlap_nudges = overlap_nudges;
+        guard.latest_capture = Some(payload.clone());
+    }
+
+    Ok(payload)
+}
+
 #[allow(dead_code)]
 fn _ensure_image_formats_linked() -> ImageFormat {
     ImageFormat::Png
@@ -1284,6 +1461,9 @@ mod tests {
         assert_eq!(auto_scroll_wheel_delta(300, true), 120);
         assert_eq!(auto_scroll_wheel_delta(1000, false), -480);
         assert_eq!(auto_scroll_wheel_delta(50, true), 120);
+        assert_eq!(auto_scroll_wheel_delta_with_speed(1000, false, "slow"), -360);
+        assert_eq!(auto_scroll_wheel_delta_with_speed(1000, false, "fast"), -720);
+        assert_eq!(auto_scroll_wheel_delta_with_speed(1000, true, "fast"), 720);
     }
 
     #[test]

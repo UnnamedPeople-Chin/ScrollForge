@@ -6,6 +6,7 @@ import type {
   PdfMode,
   SelectionPayload,
   SelectorBackdropPayload,
+  SessionFramesMeta,
 } from "../types/studio";
 
 declare global {
@@ -42,12 +43,15 @@ export async function getSettings(): Promise<AppSettings> {
       theme: saved === "light" ? "light" : "dark",
       default_export_dir: null,
       stitch_min_confidence: 0.78,
+      auto_scroll_speed: "normal",
+      launch_on_startup: false,
     };
   }
   return tauriInvoke<AppSettings>("get_settings");
 }
 
 export async function updateSettings(settings: AppSettings): Promise<AppSettings> {
+  clearCachedExportDir();
   if (!isTauriRuntime()) {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem("scrollforge_theme", settings.theme);
@@ -130,6 +134,63 @@ export async function pasteClipboardImage(): Promise<ImagePayload> {
 }
 
 let cachedExportDir: string | null | undefined;
+
+export function clearCachedExportDir(): void {
+  cachedExportDir = undefined;
+}
+
+export async function pickExportDirDialog(defaultPath?: string | null): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    defaultPath: defaultPath ?? undefined,
+  });
+  if (!selected || Array.isArray(selected)) return null;
+  return selected;
+}
+
+export async function pinCompositeImage(
+  pngBase64: string,
+  width: number,
+  height: number,
+  filename: string,
+): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error("Pin to screen requires the desktop runtime.");
+  }
+  return tauriInvoke<string>("pin_composite_image", { pngBase64, width, height, filename });
+}
+
+export async function getPinnedImage(id: string): Promise<ImagePayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("Pinned image requires the desktop runtime.");
+  }
+  return tauriInvoke<ImagePayload>("get_pinned_image", { id });
+}
+
+export async function getSessionFramesMeta(): Promise<SessionFramesMeta> {
+  if (!isTauriRuntime()) {
+    return { total_frames: 0, dropped_indices: [], overlap_nudges: {} };
+  }
+  return tauriInvoke<SessionFramesMeta>("get_session_frames_meta");
+}
+
+export async function restitchSession(
+  droppedIndices: number[],
+  overlapNudges: Record<number, number>,
+): Promise<CaptureCompletedPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("Re-stitching requires the desktop runtime.");
+  }
+  return tauriInvoke<CaptureCompletedPayload>("restitch_session", {
+    droppedIndices,
+    overlapNudges,
+  });
+}
 
 export async function getDefaultExportDir(): Promise<string | null> {
   if (!isTauriRuntime()) {

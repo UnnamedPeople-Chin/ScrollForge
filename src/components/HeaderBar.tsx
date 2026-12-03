@@ -8,6 +8,7 @@ interface HeaderBarProps {
   onOpen: () => void;
   onPaste: () => void;
   onThemeChange: (theme: ThemeMode) => void;
+  onOpenSettings: () => void;
   onCapture: () => void;
 }
 
@@ -18,6 +19,7 @@ export function HeaderBar({
   onOpen,
   onPaste,
   onThemeChange,
+  onOpenSettings,
   onCapture,
 }: HeaderBarProps) {
   return (
@@ -72,6 +74,15 @@ export function HeaderBar({
           <Icon name="sun" size={14} />
         </button>
       </div>
+      <button
+        type="button"
+        className="ghost-btn icon-only"
+        aria-label="Settings"
+        title="Settings (Ctrl+,)"
+        onClick={onOpenSettings}
+      >
+        <Icon name="settings" size={16} />
+      </button>
       <i className="header-sep" aria-hidden="true" />
       <button
         type="button"

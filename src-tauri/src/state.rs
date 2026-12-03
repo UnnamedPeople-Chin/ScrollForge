@@ -3,9 +3,18 @@ use crate::settings::AppSettings;
 use crate::stitcher::SeamGap;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImagePayload {
+    pub image_base64: String,
+    pub width: u32,
+    pub height: u32,
+    pub filename: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapturePhase {
@@ -32,6 +41,10 @@ pub struct SessionState {
     pub phase: CapturePhase,
     pub main_was_visible: bool,
     pub raw_frames: Vec<RgbaImage>,
+    pub last_stitch_scale: f64,
+    pub dropped_frame_indices: Vec<usize>,
+    pub overlap_nudges: HashMap<usize, i32>,
+    pub pinned_images: HashMap<String, ImagePayload>,
     pub backdrop_png_b64: Option<String>,
     pub backdrop_bounds: Option<VirtualBounds>,
     pub active_region: Option<CaptureRegion>,
@@ -51,6 +64,10 @@ impl SessionState {
             phase: CapturePhase::Idle,
             main_was_visible: false,
             raw_frames: Vec::new(),
+            last_stitch_scale: 1.0,
+            dropped_frame_indices: Vec::new(),
+            overlap_nudges: HashMap::new(),
+            pinned_images: HashMap::new(),
             backdrop_png_b64: None,
             backdrop_bounds: None,
             active_region: None,

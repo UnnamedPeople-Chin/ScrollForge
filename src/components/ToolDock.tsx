@@ -19,6 +19,7 @@ interface ToolDockProps {
   onSave: () => void;
   onSaveAll: () => void;
   onCopy: () => void;
+  onPin: () => void;
   onExportPdf: (mode: PdfMode) => void;
 }
 
@@ -80,6 +81,7 @@ export function ToolDock({
   onSave,
   onSaveAll,
   onCopy,
+  onPin,
   onExportPdf,
 }: ToolDockProps) {
   const [openMenu, setOpenMenu] = useState<"shapes" | "pdf" | null>(null);
@@ -283,6 +285,25 @@ export function ToolDock({
         </div>
 
         <div className="dock-cell-right" role="group" aria-label="Export">
+          <span className="tip-wrap">
+            <button
+              type="button"
+              disabled={!hasDoc || exporting}
+              className="dock-icon-btn"
+              aria-label="Pin to screen"
+              onClick={() => {
+                setOpenMenu(null);
+                onPin();
+              }}
+            >
+              <Icon name="pin" size={16} />
+            </button>
+            <span className="tip" role="tooltip">
+              <span>Pin to screen</span>
+              <span className="tip-kbd">Ctrl+Shift+P</span>
+            </span>
+          </span>
+
           <span className="tip-wrap">
             <button
               type="button"

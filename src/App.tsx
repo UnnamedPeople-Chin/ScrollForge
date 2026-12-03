@@ -3,7 +3,14 @@ import { CanvasStage } from "./components/CanvasStage";
 import { EmptyState } from "./components/EmptyState";
 import { HeaderBar } from "./components/HeaderBar";
 import { INK_COLORS, OptionsBar } from "./components/OptionsBar";
-import { CaptureHudView, RegionBorderView, RegionSelectorView } from "./components/OverlayViews";
+import {
+  CaptureHudView,
+  PinnedWindowView,
+  RegionBorderView,
+  RegionSelectorView,
+} from "./components/OverlayViews";
+import { SeamsPanel } from "./components/SeamsPanel";
+import { SettingsModal } from "./components/SettingsModal";
 import { StatusFooter } from "./components/StatusFooter";
 import { ToastStack, type ToastItem } from "./components/Toast";
 import { ToolDock } from "./components/ToolDock";
@@ -28,12 +35,16 @@ import {
   beginRegionSelection,
   copyCompositeImage,
   exportCompositePdfDialog,
+  getDefaultExportDir,
+  getSessionFramesMeta,
   getSettings,
   isTauriRuntime,
   listenEvent,
   openImageDialog,
   openImageFile,
   pasteClipboardImage,
+  pinCompositeImage,
+  restitchSession,
   revealInFolder,
   saveAllFramesDialog,
   saveCompositeDialog,
@@ -48,6 +59,7 @@ import type {
   DocumentSnapshot,
   DocumentState,
   PdfMode,
+  SessionFramesMeta,
   ShapeKind,
   ThemeMode,
   ToolId,
@@ -81,6 +93,14 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: "dark",
   default_export_dir: null,
   stitch_min_confidence: 0.78,
+  auto_scroll_speed: "normal",
+  launch_on_startup: false,
+};
+
+const EMPTY_SESSION_META: SessionFramesMeta = {
+  total_frames: 0,
+  dropped_indices: [],
+  overlap_nudges: {},
 };
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -125,6 +145,12 @@ function StudioApp() {
   const [dragActive, setDragActive] = useState<boolean>(false);
   const [gapCount, setGapCount] = useState<number>(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [settingsState, setSettingsState] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [savingSettings, setSavingSettings] = useState<boolean>(false);
+  const [resolvedExportDir, setResolvedExportDir] = useState<string | null>(null);
+  const [sessionMeta, setSessionMeta] = useState<SessionFramesMeta>(EMPTY_SESSION_META);
+  const [restitching, setRestitching] = useState<boolean>(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -169,6 +195,7 @@ function StudioApp() {
     if (persist) {
       const nextSettings: AppSettings = { ...settingsRef.current, theme: nextTheme };
       settingsRef.current = nextSettings;
+      setSettingsState(nextSettings);
       void updateSettings(nextSettings);
     }
   }, []);
@@ -178,6 +205,7 @@ function StudioApp() {
     void getSettings().then((s) => {
       if (disposed) return;
       settingsRef.current = s;
+      setSettingsState(s);
       const t: ThemeMode = s.theme === "light" ? "light" : "dark";
       setTheme(t);
       document.documentElement.dataset.theme = t;
@@ -187,6 +215,11 @@ function StudioApp() {
         // ignore
       }
     });
+    if (isTauriRuntime()) {
+      void getDefaultExportDir().then((dir) => {
+        if (!disposed) setResolvedExportDir(dir);
+      });
+    }
     return () => {
       disposed = true;
     };
@@ -225,6 +258,8 @@ function StudioApp() {
       seamYs?: number[];
       gaps?: CaptureCompletedPayload["gaps"];
       reachedLimit?: boolean;
+      preserveViewport?: boolean;
+      keepSeamsOpen?: boolean;
     }) => {
       if (
         params.width > MAX_CANVAS_SIDE ||
@@ -239,15 +274,20 @@ function StudioApp() {
         return;
       }
 
+      if (!params.keepSeamsOpen) {
+        setSessionMeta(EMPTY_SESSION_META);
+      }
+
       const nextDoc = createDocument(params);
       const img = new Image();
       img.onload = () => {
         const prevDoc = docRef.current;
         const prevImg = baseImageRef.current;
-        const hadEdits = Boolean(prevDoc && prevImg && prevDoc.undoStack.length > 0);
+        const hadEdits =
+          !params.keepSeamsOpen && Boolean(prevDoc && prevImg && prevDoc.undoStack.length > 0);
         if (hadEdits && prevDoc && prevImg) {
           previousDocRef.current = { doc: prevDoc, baseImage: prevImg };
-        } else {
+        } else if (!params.keepSeamsOpen) {
           previousDocRef.current = null;
         }
 
@@ -258,7 +298,7 @@ function StudioApp() {
 
         const gaps = params.gaps?.length ?? 0;
         setGapCount(gaps);
-        setShowSeams(gaps > 0);
+        setShowSeams(Boolean(params.keepSeamsOpen) || gaps > 0);
 
         if (params.reachedLimit) {
           pushToast({
@@ -273,7 +313,7 @@ function StudioApp() {
             actionLabel: "Undo",
             onAction: restorePreviousDoc,
           });
-        } else if (params.usedFrames && params.usedFrames > 1) {
+        } else if (!params.keepSeamsOpen && params.usedFrames && params.usedFrames > 1) {
           pushToast({
             kind: "success",
             message: `Stitched ${params.usedFrames} frames`,
@@ -281,13 +321,15 @@ function StudioApp() {
           });
         }
 
-        requestAnimationFrame(() => {
-          fitToViewport(params.width, params.height);
-          if (stageRef.current) {
-            stageRef.current.scrollTop = 0;
-            stageRef.current.scrollLeft = 0;
-          }
-        });
+        if (!params.preserveViewport) {
+          requestAnimationFrame(() => {
+            fitToViewport(params.width, params.height);
+            if (stageRef.current) {
+              stageRef.current.scrollTop = 0;
+              stageRef.current.scrollLeft = 0;
+            }
+          });
+        }
       };
       img.onerror = () => {
         pushToast({
@@ -322,6 +364,7 @@ function StudioApp() {
         gaps: payload.gaps,
         reachedLimit: payload.reached_limit,
       });
+      void getSessionFramesMeta().then(setSessionMeta).catch(() => {});
     };
 
     const syncLatest = () => {
@@ -593,6 +636,136 @@ function StudioApp() {
     }
   }, [baseImage, doc, exporting, pushToast]);
 
+  const handlePin = useCallback(async () => {
+    if (!doc || !baseImage || exporting) return;
+    setExporting(true);
+    try {
+      const out = getOutputSize(doc);
+      const b64 = exportCompositePngBase64(baseImage, doc);
+      await pinCompositeImage(b64, out.width, out.height, doc.filename);
+      pushToast({
+        kind: "success",
+        message: "Pinned to screen",
+        subtitle: "Drag anywhere · Esc to close",
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        message: "Couldn't pin image",
+        subtitle: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setExporting(false);
+    }
+  }, [baseImage, doc, exporting, pushToast]);
+
+  const handleSaveSettings = useCallback(
+    async (next: AppSettings) => {
+      setSavingSettings(true);
+      try {
+        if (next.theme !== theme) {
+          applyTheme(next.theme, false);
+        }
+        const saved = await updateSettings(next);
+        settingsRef.current = saved;
+        setSettingsState(saved);
+        if (isTauriRuntime()) {
+          void getDefaultExportDir().then(setResolvedExportDir).catch(() => {});
+        }
+        setSettingsOpen(false);
+        pushToast({ kind: "success", message: "Settings saved" });
+      } catch (err) {
+        pushToast({
+          kind: "error",
+          message: "Couldn't save settings",
+          subtitle: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setSavingSettings(false);
+      }
+    },
+    [applyTheme, pushToast, theme],
+  );
+
+  const applyRestitch = useCallback(
+    async (nextDropped: number[], nextNudges: Record<number, number>) => {
+      if (restitching) return;
+      setRestitching(true);
+      try {
+        const res = await restitchSession(nextDropped, nextNudges);
+        setSessionMeta((prev) => ({
+          ...prev,
+          dropped_indices: nextDropped,
+          overlap_nudges: nextNudges,
+        }));
+        loadImagePayload({
+          imageBase64: res.image_base64,
+          width: res.width,
+          height: res.height,
+          filename: res.filename,
+          usedFrames: res.used_frames,
+          seamYs: res.seam_ys,
+          gaps: res.gaps,
+          reachedLimit: res.reached_limit,
+          preserveViewport: true,
+          keepSeamsOpen: true,
+        });
+        pushToast({
+          kind: "success",
+          message: `Updated stitch (${res.width}x${res.height})`,
+        });
+      } catch (err) {
+        pushToast({
+          kind: "error",
+          message: "Couldn't restitch session",
+          subtitle: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setRestitching(false);
+      }
+    },
+    [loadImagePayload, pushToast, restitching],
+  );
+
+  const handleNudgeSeam = useCallback(
+    (seamIdx: number, delta: number) => {
+      const frameKey = seamIdx + 1;
+      const nextVal = (sessionMeta.overlap_nudges[frameKey] ?? 0) + delta;
+      const nextNudges: Record<number, number> = {
+        ...sessionMeta.overlap_nudges,
+        [frameKey]: nextVal,
+      };
+      if (nextVal === 0) {
+        delete nextNudges[frameKey];
+      }
+      void applyRestitch(sessionMeta.dropped_indices, nextNudges);
+    },
+    [applyRestitch, sessionMeta],
+  );
+
+  const handleDropFrameAtSeam = useCallback(
+    (frameIdx: number) => {
+      const activeOrigIndices = Array.from(
+        { length: sessionMeta.total_frames },
+        (_, i) => i,
+      ).filter((i) => !sessionMeta.dropped_indices.includes(i));
+      const origIdx = activeOrigIndices[frameIdx] ?? frameIdx;
+      if (sessionMeta.dropped_indices.includes(origIdx)) return;
+      const nextDropped = [...sessionMeta.dropped_indices, origIdx];
+      void applyRestitch(nextDropped, sessionMeta.overlap_nudges);
+    },
+    [applyRestitch, sessionMeta],
+  );
+
+  const handleJumpToSeam = useCallback(
+    (y: number) => {
+      if (!stageRef.current) return;
+      const top = Math.max(0, y * zoom - 120);
+      stageRef.current.scrollTo({ top, behavior: "smooth" });
+    },
+    [zoom],
+  );
+
   const handleExportPdf = useCallback(
     async (mode: PdfMode) => {
       if (!doc || !baseImage || exporting) return;
@@ -684,6 +857,7 @@ function StudioApp() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (settingsOpen) return;
       if (isEditableTarget(e.target)) return;
 
       if (e.key === " " && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -704,7 +878,13 @@ function StudioApp() {
 
       if (e.ctrlKey || e.metaKey) {
         const k = e.key.toLowerCase();
-        if (k === "o") {
+        if (e.key === ",") {
+          e.preventDefault();
+          setSettingsOpen(true);
+        } else if (k === "p" && e.shiftKey && docRef.current) {
+          e.preventDefault();
+          void handlePin();
+        } else if (k === "o") {
           e.preventDefault();
           void handleOpen();
         } else if (k === "v") {
@@ -787,6 +967,7 @@ function StudioApp() {
     handleExportPdf,
     handleOpen,
     handlePaste,
+    handlePin,
     handleRedo,
     handleSave,
     handleSaveAll,
@@ -794,6 +975,7 @@ function StudioApp() {
     pendingCrop,
     selectToolSafe,
     selectedId,
+    settingsOpen,
     stepZoom,
     tool,
   ]);
@@ -842,6 +1024,12 @@ function StudioApp() {
         onOpen={() => void handleOpen()}
         onPaste={() => void handlePaste()}
         onThemeChange={(t) => applyTheme(t)}
+        onOpenSettings={() => {
+          if (isTauriRuntime()) {
+            void getDefaultExportDir().then(setResolvedExportDir).catch(() => {});
+          }
+          setSettingsOpen(true);
+        }}
         onCapture={() => void handleCapture()}
       />
 
@@ -862,6 +1050,7 @@ function StudioApp() {
         onSave={() => void handleSave()}
         onSaveAll={() => void handleSaveAll()}
         onCopy={() => void handleCopy()}
+        onPin={() => void handlePin()}
         onExportPdf={(m) => void handleExportPdf(m)}
       />
 
@@ -915,41 +1104,56 @@ function StudioApp() {
       )}
 
       {doc && baseImage ? (
-        <CanvasStage
-          doc={doc}
-          baseImage={baseImage}
-          tool={tool}
-          color={color}
-          size={size}
-          shape={shape}
-          zoom={zoom}
-          showSeams={showSeams}
-          selectedId={selectedId}
-          pendingCrop={pendingCrop}
-          spacePanning={spacePanning}
-          onSelectId={setSelectedId}
-          onPendingCropChange={setPendingCrop}
-          onApplyCrop={handleApplyCrop}
-          onAddAnnotation={(ann: AnnotationItem) =>
-            setDoc((prev) => (prev ? addAnnotation(prev, ann) : prev))
-          }
-          onRemoveAnnotationsBatch={(ids: string[], before: DocumentSnapshot) => {
-            setDoc((prev) => (prev ? removeAnnotationsBatch(prev, ids, before) : prev));
-            if (selectedId && ids.includes(selectedId)) setSelectedId(null);
-          }}
-          onCommitTranslate={(id: string, dx: number, dy: number, before: DocumentSnapshot) => {
-            setDoc((prev) => {
-              if (!prev) return prev;
-              const moved = translateAnnotation(prev, id, dx, dy);
-              return pushSnapshot(moved, before);
-            });
-          }}
-          onZoomChange={(next) => {
-            const out = doc ? getOutputSize(doc) : { width: 1, height: 1 };
-            setZoom(clampZoom(next, out.width, out.height));
-          }}
-          stageRef={stageRef}
-        />
+        <div className="stage-wrap">
+          <CanvasStage
+            doc={doc}
+            baseImage={baseImage}
+            tool={tool}
+            color={color}
+            size={size}
+            shape={shape}
+            zoom={zoom}
+            showSeams={showSeams}
+            selectedId={selectedId}
+            pendingCrop={pendingCrop}
+            spacePanning={spacePanning}
+            onSelectId={setSelectedId}
+            onPendingCropChange={setPendingCrop}
+            onApplyCrop={handleApplyCrop}
+            onAddAnnotation={(ann: AnnotationItem) =>
+              setDoc((prev) => (prev ? addAnnotation(prev, ann) : prev))
+            }
+            onRemoveAnnotationsBatch={(ids: string[], before: DocumentSnapshot) => {
+              setDoc((prev) => (prev ? removeAnnotationsBatch(prev, ids, before) : prev));
+              if (selectedId && ids.includes(selectedId)) setSelectedId(null);
+            }}
+            onCommitTranslate={(id: string, dx: number, dy: number, before: DocumentSnapshot) => {
+              setDoc((prev) => {
+                if (!prev) return prev;
+                const moved = translateAnnotation(prev, id, dx, dy);
+                return pushSnapshot(moved, before);
+              });
+            }}
+            onZoomChange={(next) => {
+              const out = doc ? getOutputSize(doc) : { width: 1, height: 1 };
+              setZoom(clampZoom(next, out.width, out.height));
+            }}
+            stageRef={stageRef}
+          />
+          {showSeams && doc.seamYs.length > 0 && (
+            <SeamsPanel
+              seamYs={doc.seamYs}
+              gaps={doc.gaps}
+              meta={sessionMeta}
+              busy={restitching}
+              onJumpToSeam={handleJumpToSeam}
+              onNudgeSeam={handleNudgeSeam}
+              onDropFrame={handleDropFrameAtSeam}
+              onResetAll={() => void applyRestitch([], {})}
+              onClose={() => setShowSeams(false)}
+            />
+          )}
+        </div>
       ) : (
         <main className="stage-area">
           <EmptyState
@@ -975,6 +1179,24 @@ function StudioApp() {
       />
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settingsState}
+        resolvedDefaultDir={resolvedExportDir}
+        saving={savingSettings}
+        onClose={() => setSettingsOpen(false)}
+        onSave={handleSaveSettings}
+        onOpenFolder={(dir) => {
+          void revealInFolder(dir).catch((err) =>
+            pushToast({
+              kind: "error",
+              message: "Couldn't open folder",
+              subtitle: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }}
+      />
     </div>
   );
 }
@@ -984,6 +1206,7 @@ export function App() {
   if (hash === "#/region-selector") return <RegionSelectorView />;
   if (hash === "#/region-border") return <RegionBorderView />;
   if (hash === "#/capture-hud") return <CaptureHudView />;
+  if (hash.startsWith("#/pin")) return <PinnedWindowView />;
   return <StudioApp />;
 }
 

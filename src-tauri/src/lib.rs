@@ -100,10 +100,17 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == "main" {
+            let label = window.label();
+            if label == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                }
+            } else if label.starts_with("pin-") {
+                if let WindowEvent::Destroyed = event {
+                    let state = window.app_handle().state::<AppState>();
+                    let mut guard = state.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.pinned_images.remove(label);
                 }
             }
         })
@@ -128,6 +135,10 @@ pub fn run() {
             commands::export_composite_pdf,
             commands::get_default_export_dir,
             commands::reveal_in_folder,
+            commands::pin_composite_image,
+            commands::get_pinned_image,
+            commands::get_session_frames_meta,
+            commands::restitch_session,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| eprintln!("ScrollForge error: {err}"));

@@ -2,16 +2,19 @@ import { useEffect, useState } from "react";
 import { Icon } from "../lib/icons";
 import {
   cancelCapture,
+  copyCompositeImage,
   finishScrollCapture,
   getCaptureStatus,
+  getPinnedImage,
   getSelectorBackdrop,
+  isTauriRuntime,
   listenEvent,
   manualSnap,
   setAutoScroll,
   setAutoScrollDirection,
   startScrollCapture,
 } from "../lib/tauriApi";
-import type { CaptureProgressPayload, SelectorBackdropPayload } from "../types/studio";
+import type { CaptureProgressPayload, ImagePayload, SelectorBackdropPayload } from "../types/studio";
 
 export function RegionSelectorView() {
   const [backdrop, setBackdrop] = useState<SelectorBackdropPayload | null>(null);
@@ -269,6 +272,107 @@ export function CaptureHudView() {
       >
         Esc ×2 to cancel
       </button>
+    </div>
+  );
+}
+
+const PIN_OPACITIES = [1, 0.75, 0.45] as const;
+
+export function PinnedWindowView() {
+  const [payload, setPayload] = useState<ImagePayload | null>(null);
+  const [opacityIdx, setOpacityIdx] = useState<number>(0);
+  const [copied, setCopied] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const closePin = () => {
+    if (!isTauriRuntime()) {
+      window.close();
+      return;
+    }
+    void import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) => getCurrentWindow().close())
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    const query = window.location.hash.split("?")[1] ?? "";
+    const id = new URLSearchParams(query).get("id") ?? "";
+    if (!id) {
+      setError("Missing pinned image ID");
+      return;
+    }
+    getPinnedImage(id)
+      .then(setPayload)
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closePin();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const opacity = PIN_OPACITIES[opacityIdx];
+
+  return (
+    <div className="pin-shell" style={{ opacity }}>
+      <div className="pin-drag" data-tauri-drag-region>
+        {payload ? (
+          <img
+            src={`data:image/png;base64,${payload.image_base64}`}
+            alt={payload.filename}
+            className="pin-img"
+            draggable={false}
+            data-tauri-drag-region
+          />
+        ) : (
+          <span className="mono text-[12px]" style={{ color: "var(--tx2)" }}>
+            {error ?? "Loading pinned capture..."}
+          </span>
+        )}
+      </div>
+
+      <div className="pin-bar">
+        <button
+          type="button"
+          className="opt-btn sm"
+          title="Cycle window opacity"
+          onClick={() => setOpacityIdx((i) => (i + 1) % PIN_OPACITIES.length)}
+        >
+          {Math.round(opacity * 100)}%
+        </button>
+        {payload && (
+          <button
+            type="button"
+            className="opt-btn sm"
+            title="Copy pinned image"
+            onClick={() => {
+              void copyCompositeImage(payload.image_base64)
+                .then(() => {
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1200);
+                })
+                .catch(() => {});
+            }}
+          >
+            {copied ? "Copied" : "Copy"}
+          </button>
+        )}
+        <button
+          type="button"
+          className="toast-close"
+          aria-label="Close pinned window"
+          title="Close (Esc)"
+          onClick={closePin}
+        >
+          <Icon name="close" size={14} />
+        </button>
+      </div>
     </div>
   );
 }
