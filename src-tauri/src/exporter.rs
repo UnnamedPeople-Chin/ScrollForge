@@ -1,5 +1,7 @@
 use arboard::{Clipboard, ImageData};
-use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageFormat, RgbaImage};
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngEncoder;
+use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, RgbaImage};
 use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::Write;
@@ -7,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 pub fn encode_rgba_as_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
-    DynamicImage::ImageRgba8(img.clone())
-        .write_to(&mut std::io::Cursor::new(&mut out), ImageFormat::Png)
+    let enc = PngEncoder::new(&mut out);
+    enc.write_image(img.as_raw(), img.width(), img.height(), ExtendedColorType::Rgba8)
         .map_err(|e| format!("Failed to encode PNG: {e}"))?;
     Ok(out)
 }
@@ -153,20 +155,33 @@ pub fn export_pdf_from_png(png_bytes: &[u8], path: &Path, mode: &str) -> Result<
     let mut pages: Vec<PdfPageEntry> = Vec::new();
     match mode {
         "continuous" => {
+            // PDF viewers cap page height at 14400pt (~19200px at 96 DPI). Split without scaling.
             let page_w_pt = ((img_w as f64) * 72.0 / 96.0).max(72.0);
-            let page_h_pt = ((img_h as f64) * 72.0 / 96.0).max(72.0);
-            let jpeg = encode_rgb_jpeg(&rgb)?;
-            pages.push(PdfPageEntry {
-                page_w_pt,
-                page_h_pt,
-                draw_x_pt: 0.0,
-                draw_y_pt: 0.0,
-                draw_w_pt: page_w_pt,
-                draw_h_pt: page_h_pt,
-                img_w_px: img_w,
-                img_h_px: img_h,
-                jpeg_bytes: jpeg,
-            });
+            let max_page_h_pt = 14_400.0f64;
+            let max_slice_px = ((max_page_h_pt * 96.0 / 72.0).floor() as u32).max(1);
+            let mut y = 0u32;
+            while y < img_h {
+                let chunk_h = max_slice_px.min(img_h - y);
+                let slice = if y == 0 && chunk_h == img_h {
+                    Cow::Borrowed(&rgb)
+                } else {
+                    Cow::Owned(image::imageops::crop_imm(&rgb, 0, y, img_w, chunk_h).to_image())
+                };
+                let page_h_pt = ((chunk_h as f64) * 72.0 / 96.0).max(72.0);
+                let jpeg = encode_rgb_jpeg(slice.as_ref())?;
+                pages.push(PdfPageEntry {
+                    page_w_pt,
+                    page_h_pt,
+                    draw_x_pt: 0.0,
+                    draw_y_pt: 0.0,
+                    draw_w_pt: page_w_pt,
+                    draw_h_pt: page_h_pt,
+                    img_w_px: img_w,
+                    img_h_px: chunk_h,
+                    jpeg_bytes: jpeg,
+                });
+                y += chunk_h;
+            }
         }
         "paginated" => {
             // A4 portrait in points with 10mm (~28.35pt) margins.
@@ -336,6 +351,21 @@ mod tests {
         assert!(paged_bytes.starts_with(b"%PDF-1.4"));
         assert!(String::from_utf8_lossy(&paged_bytes).contains("/Count 2"));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn continuous_pdf_splits_pages_exceeding_14400pt_without_scaling() {
+        let dir = temp_dir("exporter_tall");
+        // 20000px at 96 DPI = 15000pt (> 14400pt limit) -> must split into 2 pages
+        let tall = RgbaImage::from_pixel(100, 20_000, Rgba([240, 244, 232, 255]));
+        let png_bytes = encode_rgba_as_png(&tall).expect("encode tall png");
+        let pdf_path =
+            export_pdf_from_png(&png_bytes, &dir.join("tall_cont.pdf"), "continuous")
+                .expect("export tall continuous pdf");
+        let bytes = fs::read(&pdf_path).expect("read pdf");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("/Count 2"), "expected 2 split pages in continuous PDF");
         let _ = fs::remove_dir_all(&dir);
     }
 }

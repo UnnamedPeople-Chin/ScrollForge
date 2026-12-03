@@ -100,6 +100,7 @@ export interface AppSettings {
 }
 
 export interface CaptureCompletedPayload {
+  id?: string;
   image_base64: string;
   width: number;
   height: number;
@@ -107,6 +108,7 @@ export interface CaptureCompletedPayload {
   seam_ys: number[];
   gaps: SeamGap[];
   filename: string;
+  reached_limit?: boolean;
 }
 
 export interface CaptureProgressPayload {
@@ -115,6 +117,7 @@ export interface CaptureProgressPayload {
   height: number;
   auto_scroll: boolean;
   reached_bottom: boolean;
+  reached_limit?: boolean;
 }
 
 export interface VirtualBounds {

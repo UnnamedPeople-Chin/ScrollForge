@@ -17,6 +17,7 @@ pub enum CapturePhase {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureCompletedPayload {
+    pub id: String,
     pub image_base64: String,
     pub width: u32,
     pub height: u32,
@@ -24,6 +25,7 @@ pub struct CaptureCompletedPayload {
     pub seam_ys: Vec<u32>,
     pub gaps: Vec<SeamGap>,
     pub filename: String,
+    pub reached_limit: bool,
 }
 
 pub struct SessionState {

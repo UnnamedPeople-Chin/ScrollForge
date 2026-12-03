@@ -1,6 +1,8 @@
 use image::{Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 
+pub const MAX_OUTPUT_H: u32 = 30_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SeamGap {
     pub frame_index: usize,
@@ -14,6 +16,7 @@ pub struct StitchResult {
     pub gaps: Vec<SeamGap>,
     pub used_frames: usize,
     pub seam_ys: Vec<u32>,
+    pub reached_limit: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -22,6 +25,7 @@ pub struct ScrollStitcher {
     pub min_confidence: f32,
     pub max_overlap_mae: f32,
     pub duplicate_mae_threshold: f32,
+    pub max_output_height: u32,
 }
 
 impl Default for ScrollStitcher {
@@ -31,11 +35,19 @@ impl Default for ScrollStitcher {
             min_confidence: 0.78,
             max_overlap_mae: 12.0,
             duplicate_mae_threshold: 1.2,
+            max_output_height: MAX_OUTPUT_H,
         }
     }
 }
 
 impl ScrollStitcher {
+    pub fn with_scale(scale_factor: f64) -> Self {
+        let s = if scale_factor > 0.0 { scale_factor } else { 1.0 };
+        Self {
+            scrollbar_margin: (24.0 * s).ceil() as u32,
+            ..Self::default()
+        }
+    }
     pub fn stitch(&self, frames: &[RgbaImage]) -> Result<StitchResult, String> {
         if frames.is_empty() {
             return Err("At least one frame is required".to_string());
@@ -53,17 +65,46 @@ impl ScrollStitcher {
             }
         }
 
-        let kept = self.drop_duplicate_frames(frames);
+        let mut kept = self.drop_duplicate_frames(frames);
         if kept.len() == 1 {
+            let mut img = kept[0].clone();
+            let reached_limit = img.height() > self.max_output_height;
+            if reached_limit {
+                img = crop_rows(&img, 0, self.max_output_height);
+            }
             return Ok(StitchResult {
-                image: kept[0].clone(),
+                image: img,
                 gaps: Vec::new(),
                 used_frames: 1,
                 seam_ys: Vec::new(),
+                reached_limit,
             });
         }
 
         let (top_trim, bottom_trim) = self.detect_sticky_chrome(&kept);
+
+        // Detect scroll direction from the first pair with a clear non-zero vertical match.
+        let mut is_upward = false;
+        for pair in kept.windows(2) {
+            let a = crop_rows(&pair[0], top_trim, pair[0].height() - bottom_trim);
+            let b = crop_rows(&pair[1], top_trim, pair[1].height() - bottom_trim);
+            let min_advance = 4u32;
+            let (fwd_ov, _) = self.find_vertical_overlap(&a, &b);
+            let fwd_valid = fwd_ov.is_some_and(|ov| ov < b.height().saturating_sub(min_advance));
+            if fwd_valid {
+                break;
+            }
+            let (rev_ov, _) = self.find_vertical_overlap(&b, &a);
+            let rev_valid = rev_ov.is_some_and(|ov| ov < a.height().saturating_sub(min_advance));
+            if rev_valid {
+                is_upward = true;
+                break;
+            }
+        }
+        if is_upward {
+            kept.reverse();
+        }
+
         let header_band = if top_trim > 0 {
             Some(crop_rows(&kept[0], 0, top_trim))
         } else {
@@ -81,26 +122,67 @@ impl ScrollStitcher {
             .map(|f| crop_rows(f, top_trim, f.height() - bottom_trim))
             .collect();
 
-        let mut canvas = bodies[0].clone();
+        let chrome_h = top_trim + bottom_trim;
+        let max_body_h = self.max_output_height.saturating_sub(chrome_h).max(1);
+
+        let mut canvas = if bodies[0].height() > max_body_h {
+            crop_rows(&bodies[0], 0, max_body_h)
+        } else {
+            bodies[0].clone()
+        };
         let mut gaps = Vec::new();
         let mut seam_ys = Vec::new();
+        let mut reached_limit = bodies[0].height() > max_body_h;
 
-        for (frame_idx, curr) in bodies.iter().enumerate().skip(1) {
-            let (overlap, score) = self.find_vertical_overlap(&canvas, curr);
-            let seam_y = canvas.height() + top_trim;
-            seam_ys.push(seam_y);
-            match overlap {
-                Some(ov) if ov > 0 && ov < curr.height() => {
-                    let tail = crop_rows(curr, ov, curr.height());
-                    canvas = vstack_images(&[&canvas, &tail]);
-                }
-                _ => {
-                    gaps.push(SeamGap {
-                        frame_index: frame_idx,
-                        y_position: seam_y,
-                        confidence: score,
-                    });
-                    canvas = vstack_images(&[&canvas, curr]);
+        if !reached_limit {
+            const MIN_ADVANCE: u32 = 4;
+            for (frame_idx, curr) in bodies.iter().enumerate().skip(1) {
+                let (overlap, score) = self.find_vertical_overlap(&canvas, curr);
+                match overlap {
+                    Some(ov) if ov >= curr.height().saturating_sub(MIN_ADVANCE) => {
+                        // Zero or tiny scroll (e.g. hover/caret change): skip without gap or seam.
+                        continue;
+                    }
+                    Some(ov) if ov > 0 => {
+                        let remaining = max_body_h.saturating_sub(canvas.height());
+                        let tail_h = curr.height() - ov;
+                        if remaining == 0 {
+                            reached_limit = true;
+                            break;
+                        }
+                        let seam_y = canvas.height() + top_trim;
+                        seam_ys.push(seam_y);
+                        let take_h = tail_h.min(remaining);
+                        canvas = append_cropped_rows(canvas, curr, ov, ov + take_h);
+                        if take_h < tail_h || canvas.height() >= max_body_h {
+                            reached_limit = true;
+                            break;
+                        }
+                    }
+                    _ => {
+                        // Before declaring a gap, check if user scrolled backward into already-captured content.
+                        if self.is_contained_in_canvas(&canvas, curr) {
+                            continue;
+                        }
+                        let remaining = max_body_h.saturating_sub(canvas.height());
+                        if remaining == 0 {
+                            reached_limit = true;
+                            break;
+                        }
+                        let seam_y = canvas.height() + top_trim;
+                        seam_ys.push(seam_y);
+                        gaps.push(SeamGap {
+                            frame_index: frame_idx,
+                            y_position: seam_y,
+                            confidence: score,
+                        });
+                        let take_h = curr.height().min(remaining);
+                        canvas = append_cropped_rows(canvas, curr, 0, take_h);
+                        if take_h < curr.height() || canvas.height() >= max_body_h {
+                            reached_limit = true;
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -131,6 +213,7 @@ impl ScrollStitcher {
             gaps,
             used_frames: kept.len(),
             seam_ys,
+            reached_limit,
         })
     }
 
@@ -167,8 +250,8 @@ impl ScrollStitcher {
         }
 
         let match_w = self.match_width(frames[0].width());
-        let mut top_trim = max_trim;
-        let mut bottom_trim = max_trim;
+        let mut top_samples: Vec<u32> = Vec::new();
+        let mut bot_samples: Vec<u32> = Vec::new();
 
         for pair in frames.windows(2) {
             let prev = &pair[0];
@@ -176,35 +259,54 @@ impl ScrollStitcher {
 
             let mut same_top = 0u32;
             for y in 0..max_trim {
-                if row_rgb_mae(prev, y, curr, y, match_w) <= 1.5 {
+                if row_rgb_mae(prev, y, curr, y, match_w) <= 2.5 {
                     same_top += 1;
                 } else {
                     break;
                 }
             }
-            top_trim = top_trim.min(same_top);
 
             let mut same_bot = 0u32;
             for offset in 1..=max_trim {
                 let py = prev.height() - offset;
                 let cy = curr.height() - offset;
-                if row_rgb_mae(prev, py, curr, cy, match_w) <= 1.5 {
+                if row_rgb_mae(prev, py, curr, cy, match_w) <= 2.5 {
                     same_bot += 1;
                 } else {
                     break;
                 }
             }
-            bottom_trim = bottom_trim.min(same_bot);
+
+            // Skip zero-scroll pairs (top and bottom 30% both unchanged, e.g. local hover/caret).
+            if same_top == max_trim && same_bot == max_trim {
+                continue;
+            }
+            top_samples.push(same_top);
+            bot_samples.push(same_bot);
         }
 
-        if top_trim > 0 && region_rgb_stddev(&frames[0], 0, top_trim, match_w) <= 2.0 {
+        if top_samples.is_empty() {
+            return (0, 0);
+        }
+        top_samples.sort_unstable();
+        bot_samples.sort_unstable();
+        let mut top_trim = top_samples[(top_samples.len() - 1) / 2];
+        let mut bottom_trim = bot_samples[(bot_samples.len() - 1) / 2];
+
+        // Check stddev on a representative frame that actually has the chrome (last frame for header/footer).
+        let check_frame = &frames[frames.len() - 1];
+        if top_trim > 0 && region_rgb_stddev(check_frame, 0, top_trim, match_w) <= 2.0 {
             top_trim = 0;
         }
-        if bottom_trim > 0 {
-            let last = &frames[frames.len() - 1];
-            if region_rgb_stddev(last, last.height() - bottom_trim, last.height(), match_w) <= 2.0 {
-                bottom_trim = 0;
-            }
+        if bottom_trim > 0
+            && region_rgb_stddev(
+                check_frame,
+                check_frame.height() - bottom_trim,
+                check_frame.height(),
+                match_w,
+            ) <= 2.0
+        {
+            bottom_trim = 0;
         }
 
         if top_trim + bottom_trim >= min_h.saturating_sub(32) {
@@ -216,7 +318,7 @@ impl ScrollStitcher {
     fn find_vertical_overlap(&self, canvas: &RgbaImage, curr: &RgbaImage) -> (Option<u32>, f32) {
         let curr_h = curr.height();
         let match_w = self.match_width(curr.width());
-        let patch_h = (curr_h / 4).clamp(24, 72);
+        let patch_h = (curr_h / 6).clamp(24, 48);
         if curr_h <= patch_h + 8 {
             return (None, 0.0);
         }
@@ -288,7 +390,7 @@ impl ScrollStitcher {
             let canvas_match_y = search_top + match_y;
             let canvas_start_y = canvas_match_y as i64 - best_ty as i64;
             let overlap = canvas.height() as i64 - canvas_start_y;
-            if overlap < 8 || overlap > (curr_h as i64 - 2) || canvas_start_y < 0 {
+            if overlap < 8 || overlap > curr_h as i64 || canvas_start_y < 0 {
                 return None;
             }
 
@@ -377,6 +479,146 @@ impl ScrollStitcher {
 
         (best_overlap, best_score)
     }
+
+    fn is_contained_in_canvas(&self, canvas: &RgbaImage, curr: &RgbaImage) -> bool {
+        let curr_h = curr.height();
+        if canvas.height() < curr_h {
+            return false;
+        }
+        let match_w = self.match_width(curr.width());
+        let patch_h = (curr_h / 4).clamp(24, 72);
+        if curr_h <= patch_h + 8 {
+            return false;
+        }
+
+        let mut best_ty = 0u32;
+        let mut best_std = -1.0f32;
+        let max_ty = (curr_h - patch_h).min(curr_h / 2);
+        let mut ty = 0u32;
+        while ty <= max_ty {
+            let s = region_rgb_stddev(curr, ty, ty + patch_h, match_w);
+            if s > best_std {
+                best_std = s;
+                best_ty = ty;
+            }
+            if s >= 12.0 {
+                break;
+            }
+            ty += 8;
+        }
+        if best_std < 1.5 {
+            return false;
+        }
+
+        let search_h = canvas.height();
+        let max_match_y = search_h.saturating_sub(patch_h);
+        let patch_gray = to_gray_strip(curr, best_ty, patch_h, match_w);
+        let patch_mean = patch_gray.iter().sum::<f32>() / (patch_gray.len() as f32);
+        let mut patch_centered = Vec::with_capacity(patch_gray.len());
+        let mut patch_norm_sq = 0.0f64;
+        for &v in &patch_gray {
+            let d = (v - patch_mean) as f64;
+            patch_centered.push(d as f32);
+            patch_norm_sq += d * d;
+        }
+        let patch_norm = patch_norm_sq.sqrt();
+        if patch_norm <= 1e-3 {
+            return false;
+        }
+
+        let search_gray = to_gray_strip(canvas, 0, search_h, match_w);
+        let stride = match_w as usize;
+        let mut pref_sum = vec![0.0f64; (search_h + 1) as usize];
+        let mut pref_sq = vec![0.0f64; (search_h + 1) as usize];
+        for r in 0..search_h as usize {
+            let row = &search_gray[r * stride..(r + 1) * stride];
+            let mut rs = 0.0f64;
+            let mut rq = 0.0f64;
+            for &v in row {
+                let vf = v as f64;
+                rs += vf;
+                rq += vf * vf;
+            }
+            pref_sum[r + 1] = pref_sum[r] + rs;
+            pref_sq[r + 1] = pref_sq[r] + rq;
+        }
+        let n_pixels = (patch_h as usize * stride) as f64;
+
+        let eval = |match_y: u32, step: usize| -> Option<(u32, f32)> {
+            let canvas_start_y = match_y as i64 - best_ty as i64;
+            if canvas_start_y < 0 || (canvas_start_y as u32) + curr_h > canvas.height() {
+                return None;
+            }
+            let y0 = match_y as usize;
+            let y1 = y0 + patch_h as usize;
+            let sum_s = pref_sum[y1] - pref_sum[y0];
+            let sum_sq = pref_sq[y1] - pref_sq[y0];
+            let var_s = (sum_sq - (sum_s * sum_s) / n_pixels).max(0.0);
+            let norm_s = var_s.sqrt();
+            if norm_s <= 1e-3 {
+                return Some((canvas_start_y as u32, 0.0));
+            }
+            let mut dot = 0.0f64;
+            let mut pr = 0usize;
+            while pr < patch_h as usize {
+                let s_row = &search_gray[(y0 + pr) * stride..(y0 + pr + 1) * stride];
+                let t_row = &patch_centered[pr * stride..(pr + 1) * stride];
+                let mut c = 0usize;
+                while c < stride {
+                    dot += (s_row[c] as f64) * (t_row[c] as f64);
+                    c += step;
+                }
+                pr += step;
+            }
+            let scale = (step * step) as f64;
+            let score = ((dot * scale) / (norm_s * patch_norm)) as f32;
+            Some((canvas_start_y as u32, score))
+        };
+
+        let mut coarse: Vec<(u32, f32)> = Vec::new();
+        let mut my = 0u32;
+        while my <= max_match_y {
+            if let Some((_, score)) = eval(my, 4) {
+                if score >= self.min_confidence * 0.85 {
+                    coarse.push((my, score));
+                }
+            }
+            my += 4;
+        }
+        coarse.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        for (peak, _) in coarse.into_iter().take(6) {
+            let start = peak.saturating_sub(4);
+            let end = (peak + 4).min(max_match_y);
+            for fy in start..=end {
+                if let Some((canvas_start_y, score)) = eval(fy, 1) {
+                    if score >= self.min_confidence {
+                        let mae = region_rgb_mae(canvas, canvas_start_y, curr, 0, curr_h, match_w);
+                        if mae <= self.max_overlap_mae {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+fn append_cropped_rows(canvas: RgbaImage, src: &RgbaImage, y_start: u32, y_end: u32) -> RgbaImage {
+    let add_h = y_end.saturating_sub(y_start);
+    if add_h == 0 {
+        return canvas;
+    }
+    let w = canvas.width();
+    let new_h = canvas.height() + add_h;
+    let row_bytes = (w as usize) * 4;
+    let start = (y_start as usize) * row_bytes;
+    let end = start + (add_h as usize) * row_bytes;
+    let mut raw = canvas.into_raw();
+    raw.extend_from_slice(&src.as_raw()[start..end]);
+    RgbaImage::from_raw(w, new_h, raw)
+        .unwrap_or_else(|| RgbaImage::from_pixel(w, new_h, Rgba([0, 0, 0, 255])))
 }
 
 fn crop_rows(img: &RgbaImage, y_start: u32, y_end: u32) -> RgbaImage {
@@ -615,5 +857,154 @@ mod tests {
         let res = ScrollStitcher::default().stitch(&frames).expect("stitch");
         assert!(res.gaps.is_empty());
         assert_eq!(res.image.dimensions(), page.dimensions());
+    }
+
+    #[test]
+    fn skips_frame_with_zero_scroll_but_local_change() {
+        let page = make_long_document(360, 600);
+        let f1 = crop_rows(&page, 0, 280);
+        let mut f1_hover = f1.clone();
+        // Local UI hover change (MAE > 1.2) with zero vertical scroll
+        fill_rect(&mut f1_hover, 40, 120, 180, 165, [201, 243, 29, 255]);
+        let f2 = crop_rows(&page, 160, 440);
+        let res = ScrollStitcher::default()
+            .stitch(&[f1, f1_hover, f2])
+            .expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert_eq!(res.image.height(), 440);
+    }
+
+    #[test]
+    fn skips_frame_with_1px_scroll() {
+        let page = make_long_document(360, 600);
+        let f1 = crop_rows(&page, 0, 280);
+        let f1_tiny = crop_rows(&page, 1, 281);
+        let f2 = crop_rows(&page, 160, 440);
+        let res = ScrollStitcher::default()
+            .stitch(&[f1, f1_tiny, f2])
+            .expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert_eq!(res.image.height(), 440);
+    }
+
+    #[test]
+    fn backward_scroll_frame_is_not_duplicated() {
+        let page = make_long_document(400, 700);
+        let frames = vec![
+            crop_rows(&page, 0, 260),
+            crop_rows(&page, 160, 420),
+            crop_rows(&page, 60, 320), // scrolled backward
+            crop_rows(&page, 320, 580),
+        ];
+        let res = ScrollStitcher::default().stitch(&frames).expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert_eq!(res.image.height(), 580);
+    }
+
+    #[test]
+    fn upward_scroll_sequence_stitches() {
+        let page = make_long_document(400, 900);
+        let frames = vec![
+            crop_rows(&page, 600, 900),
+            crop_rows(&page, 420, 720),
+            crop_rows(&page, 240, 540),
+            crop_rows(&page, 0, 300),
+        ];
+        let res = ScrollStitcher::default().stitch(&frames).expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert_eq!(res.image.dimensions(), page.dimensions());
+    }
+
+    #[test]
+    fn sticky_header_present_only_after_first_frame() {
+        let body = make_long_document(420, 900);
+        let mut header = RgbaImage::from_pixel(420, 48, Rgba([30, 30, 30, 255]));
+        fill_rect(&mut header, 20, 14, 180, 32, [200, 240, 30, 255]);
+
+        let compose_with_header = |start_y: u32| -> RgbaImage {
+            let vp = crop_rows(&body, start_y, start_y + 240);
+            vstack_images(&[&header, &vp])
+        };
+        // Frame 0 has no header yet (e.g. sticky bar appears after scrolling)
+        let f0 = crop_rows(&body, 0, 288);
+        let frames = vec![
+            f0,
+            compose_with_header(140),
+            compose_with_header(280),
+            compose_with_header(420),
+        ];
+        let res = ScrollStitcher::default().stitch(&frames).expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert!(
+            res.image.height() < 760,
+            "header should not duplicate across frames, h={}",
+            res.image.height()
+        );
+    }
+
+    #[test]
+    fn chat_footer_input_bar_with_blinking_caret() {
+        let body = make_long_document(420, 800);
+        let mut footer_a = RgbaImage::from_pixel(420, 48, Rgba([36, 36, 36, 255]));
+        fill_rect(&mut footer_a, 24, 12, 360, 34, [80, 84, 90, 255]);
+        let mut footer_b = footer_a.clone();
+        // Blinking caret inside input box
+        fill_rect(&mut footer_b, 42, 16, 44, 30, [240, 240, 240, 255]);
+
+        let compose = |start_y: u32, footer: &RgbaImage| -> RgbaImage {
+            let vp = crop_rows(&body, start_y, start_y + 240);
+            vstack_images(&[&vp, footer])
+        };
+
+        let frames = vec![
+            compose(0, &footer_a),
+            compose(140, &footer_b),
+            compose(280, &footer_a),
+            compose(420, &footer_b),
+        ];
+        let res = ScrollStitcher::default().stitch(&frames).expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert!(
+            (res.image.height() as i32 - 708).abs() <= 4,
+            "expected footer once (~708px), got h={}",
+            res.image.height()
+        );
+    }
+
+    #[test]
+    fn scrollbar_margin_scales_with_dpi() {
+        let page = make_long_document(440, 700);
+        let mut f1 = crop_rows(&page, 0, 300);
+        let mut f2 = crop_rows(&page, 180, 480);
+        // 34px wide scrollbar strip on right edge (150% DPI) with moving thumb
+        fill_rect(&mut f1, 406, 0, 440, 300, [215, 215, 215, 255]);
+        fill_rect(&mut f1, 412, 20, 434, 110, [110, 110, 110, 255]);
+        fill_rect(&mut f2, 406, 0, 440, 300, [215, 215, 215, 255]);
+        fill_rect(&mut f2, 412, 150, 434, 240, [110, 110, 110, 255]);
+
+        let stitcher = ScrollStitcher::with_scale(1.5);
+        assert_eq!(stitcher.scrollbar_margin, 36);
+        let res = stitcher.stitch(&[f1, f2]).expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert!((res.image.height() as i32 - 480).abs() <= 2);
+    }
+
+    #[test]
+    fn respects_max_output_height() {
+        let page = make_long_document(360, 1100);
+        let frames = vec![
+            crop_rows(&page, 0, 300),
+            crop_rows(&page, 200, 500),
+            crop_rows(&page, 400, 700),
+            crop_rows(&page, 600, 900),
+            crop_rows(&page, 800, 1100),
+        ];
+        let stitcher = ScrollStitcher {
+            max_output_height: 600,
+            ..ScrollStitcher::default()
+        };
+        let res = stitcher.stitch(&frames).expect("stitch");
+        assert!(res.reached_limit);
+        assert!(res.image.height() <= 600, "h={}", res.image.height());
     }
 }

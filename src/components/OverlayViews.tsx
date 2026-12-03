@@ -212,8 +212,14 @@ export function CaptureHudView() {
       <i className="divider-v" aria-hidden="true" />
 
       <span className="mono px-2 text-[11px]" style={{ color: "var(--tx2)" }}>
-        Frames: {status.frames} · {status.width}x{status.height}
-        {status.reached_bottom ? " (bottom)" : ""}
+        {status.reached_limit ? (
+          <strong style={{ color: "#C9F31D" }}>Max length reached, press F10</strong>
+        ) : (
+          <>
+            Frames: {status.frames} · {status.width}x{status.height}
+            {status.reached_bottom ? " (bottom)" : ""}
+          </>
+        )}
       </span>
 
       <button

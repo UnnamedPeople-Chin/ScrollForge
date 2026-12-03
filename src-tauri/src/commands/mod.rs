@@ -25,7 +25,7 @@ use crate::exporter::{
 };
 use crate::settings::{save_settings, AppSettings};
 use crate::state::{AppState, CaptureCompletedPayload, CapturePhase, SessionState};
-use crate::stitcher::ScrollStitcher;
+use crate::stitcher::{ScrollStitcher, MAX_OUTPUT_H};
 
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
 
@@ -62,6 +62,7 @@ pub struct CaptureProgressPayload {
     pub height: i32,
     pub auto_scroll: bool,
     pub reached_bottom: bool,
+    pub reached_limit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -560,6 +561,7 @@ async fn setup_scroll_capture_inner(
             height: phys_rect.height,
             auto_scroll: false,
             reached_bottom: false,
+            reached_limit: false,
         },
     );
 
@@ -697,6 +699,12 @@ async fn setup_scroll_capture_inner(
                 if appended {
                     auto_idle_ticks = 0;
                     waiting_for_scroll = false;
+                    let est_height = (phys_rect.height as usize)
+                        + count.saturating_sub(1) * ((phys_rect.height as usize).max(1) / 2);
+                    let reached_limit = est_height >= MAX_OUTPUT_H as usize;
+                    if reached_limit {
+                        auto_flag.store(false, Ordering::SeqCst);
+                    }
                     let _ = app_handle.emit(
                         "capture-progress",
                         CaptureProgressPayload {
@@ -705,6 +713,7 @@ async fn setup_scroll_capture_inner(
                             height: phys_rect.height,
                             auto_scroll: auto_flag.load(Ordering::SeqCst),
                             reached_bottom: false,
+                            reached_limit,
                         },
                     );
                 }
@@ -736,6 +745,7 @@ async fn setup_scroll_capture_inner(
                                 height: phys_rect.height,
                                 auto_scroll: false,
                                 reached_bottom: true,
+                                reached_limit: false,
                             },
                         );
                         continue;
@@ -831,6 +841,7 @@ pub fn get_capture_status(state: State<'_, AppState>) -> Result<CaptureProgressP
         height,
         auto_scroll: guard.auto_scroll.load(Ordering::SeqCst),
         reached_bottom: false,
+        reached_limit: false,
     })
 }
 
@@ -852,6 +863,7 @@ pub fn set_auto_scroll(
         height,
         auto_scroll: enabled,
         reached_bottom: false,
+        reached_limit: false,
     };
     let _ = app.emit("capture-progress", payload.clone());
     Ok(payload)
@@ -891,6 +903,7 @@ pub fn manual_snap(app: AppHandle, state: State<'_, AppState>) -> Result<Capture
         height: region.physical.height,
         auto_scroll: guard.auto_scroll.load(Ordering::SeqCst),
         reached_bottom: false,
+        reached_limit: false,
     };
     let _ = app.emit("capture-progress", payload.clone());
     Ok(payload)
@@ -899,11 +912,11 @@ pub fn manual_snap(app: AppHandle, state: State<'_, AppState>) -> Result<Capture
 async fn finish_inner(app: AppHandle) -> Result<CaptureCompletedPayload, String> {
     let (frames, min_conf, region) = {
         let state = app.state::<AppState>();
-        let guard = lock_state(&state);
+        let mut guard = lock_state(&state);
         guard.capture_running.store(false, Ordering::SeqCst);
         guard.auto_scroll.store(false, Ordering::SeqCst);
         (
-            guard.raw_frames.clone(),
+            std::mem::take(&mut guard.raw_frames),
             guard.settings.stitch_min_confidence,
             guard.active_region,
         )
@@ -932,13 +945,17 @@ async fn finish_inner(app: AppHandle) -> Result<CaptureCompletedPayload, String>
         }
     }
 
-    let stitcher = ScrollStitcher {
-        min_confidence: min_conf,
-        ..ScrollStitcher::default()
-    };
+    let scale = region.map(|r| r.scale_factor).unwrap_or(1.0);
+    let mut stitcher = ScrollStitcher::with_scale(scale);
+    stitcher.min_confidence = min_conf;
     let res = match stitcher.stitch(&final_frames) {
         Ok(r) => r,
         Err(err) => {
+            {
+                let state = app.state::<AppState>();
+                let mut guard = lock_state(&state);
+                guard.raw_frames = final_frames;
+            }
             reset_after_finish(&app);
             show_main_window(&app);
             emit_capture_failed(&app, err.clone());
@@ -950,6 +967,11 @@ async fn finish_inner(app: AppHandle) -> Result<CaptureCompletedPayload, String>
     let png_bytes = match encode_rgba_as_png(&res.image) {
         Ok(b) => b,
         Err(err) => {
+            {
+                let state = app.state::<AppState>();
+                let mut guard = lock_state(&state);
+                guard.raw_frames = final_frames;
+            }
             reset_after_finish(&app);
             show_main_window(&app);
             emit_capture_failed(&app, err.clone());
@@ -961,7 +983,12 @@ async fn finish_inner(app: AppHandle) -> Result<CaptureCompletedPayload, String>
         "ScrollForge_capture_{}.png",
         Local::now().format("%Y-%m-%d_%H-%M-%S")
     );
+    let capture_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos().to_string())
+        .unwrap_or_else(|_| filename.clone());
     let payload = CaptureCompletedPayload {
+        id: capture_id,
         image_base64: B64.encode(png_bytes),
         width: w,
         height: h,
@@ -969,11 +996,13 @@ async fn finish_inner(app: AppHandle) -> Result<CaptureCompletedPayload, String>
         seam_ys: res.seam_ys,
         gaps: res.gaps,
         filename,
+        reached_limit: res.reached_limit,
     };
 
     {
         let state = app.state::<AppState>();
         let mut guard = lock_state(&state);
+        guard.raw_frames = final_frames;
         guard.latest_capture = Some(payload.clone());
         guard.phase = CapturePhase::Idle;
         guard.active_region = None;
