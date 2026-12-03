@@ -128,8 +128,15 @@ def test_window_empty_state_theme_toggle_and_full_tool_clickthrough(qapp):
 
 
 def test_capture_overlay_and_hud_instantiate_and_cancel(qapp):
+    import sys
     from PySide6.QtCore import QRect
-    from scrollforge.capture import CaptureHudWindow, CaptureRegion, RegionSelectorOverlay, logical_rect_to_physical
+    from scrollforge.capture import (
+        CaptureHudWindow,
+        CaptureRegion,
+        RegionSelectorOverlay,
+        _exclude_window_from_capture,
+        logical_rect_to_physical,
+    )
     from scrollforge.theme import DARK_THEME
 
     overlay = RegionSelectorOverlay(DARK_THEME)
@@ -143,6 +150,8 @@ def test_capture_overlay_and_hud_instantiate_and_cancel(qapp):
 
     hud = CaptureHudWindow(region, DARK_THEME)
     hud.start()
+    if sys.platform == "win32":
+        assert _exclude_window_from_capture(hud) is True
     QTest.qWait(140)
     assert len(hud.frames) >= 1
     hud.cancel_capture()

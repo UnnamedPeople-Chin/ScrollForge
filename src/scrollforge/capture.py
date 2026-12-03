@@ -95,6 +95,17 @@ def _send_mouse_wheel_at(phys_x: int, phys_y: int, delta: int = -360) -> None:
     user32.mouse_event(0x0800, 0, 0, ctypes.c_int(delta).value, 0)
 
 
+def _exclude_window_from_capture(widget: QWidget) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        hwnd = int(widget.winId())
+        # WDA_EXCLUDEFROMCAPTURE = 0x00000011 (Windows 10 2004+ / Windows 11)
+        return bool(ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, 0x00000011))
+    except Exception:
+        return False
+
+
 class RegionSelectorOverlay(QWidget):
     """Full-screen translucent overlay for selecting the scrolling capture bounds."""
 
@@ -368,20 +379,31 @@ class CaptureHudWindow(QWidget):
         screen = QGuiApplication.screenAt(self.region.logical_rect.center()) or QGuiApplication.primaryScreen()
         avail = screen.availableGeometry() if screen is not None else QRect(0, 0, 1920, 1080)
         r = self.region.logical_rect
-        x = max(avail.left() + 8, min(avail.right() - self.width() - 8, r.left()))
+        x_clamped = max(avail.left() + 8, min(avail.right() - self.width() - 8, r.left()))
+        y_clamped = max(avail.top() + 8, min(avail.bottom() - self.height() - 8, r.bottom() - self.height()))
+
         below_y = r.bottom() + 10
         above_y = r.top() - self.height() - 10
+        right_x = r.right() + 10
+        left_x = r.left() - self.width() - 10
+
         if below_y + self.height() <= avail.bottom():
-            y = below_y
+            x, y = x_clamped, below_y
         elif above_y >= avail.top():
-            y = above_y
+            x, y = x_clamped, above_y
+        elif right_x + self.width() <= avail.right():
+            x, y = right_x, y_clamped
+        elif left_x >= avail.left():
+            x, y = left_x, y_clamped
         else:
-            y = avail.bottom() - self.height() - 12
+            x, y = x_clamped, avail.bottom() - self.height() - 12
         self.move(x, y)
 
     def start(self) -> None:
         self.border_overlay.show()
         self.show()
+        _exclude_window_from_capture(self.border_overlay)
+        _exclude_window_from_capture(self)
         # Capture initial frame after overlay settles
         QTimer.singleShot(80, self._capture_initial)
 
