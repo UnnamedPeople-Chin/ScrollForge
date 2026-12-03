@@ -83,26 +83,55 @@ impl ScrollStitcher {
 
         let (top_trim, bottom_trim) = self.detect_sticky_chrome(&kept);
 
+        let mut bodies: Vec<RgbaImage> = kept
+            .iter()
+            .map(|f| crop_rows(f, top_trim, f.height() - bottom_trim))
+            .collect();
+
+        // Fixed wallpapers (e.g. WhatsApp) stay put while content scrolls; match on moving pixels only.
+        let bg = estimate_static_background(&bodies);
+        let mut masked: Option<Vec<RgbaImage>> = bg
+            .as_ref()
+            .map(|b| bodies.iter().map(|f| mask_foreground(f, b)).collect());
+
         // Detect scroll direction from the first pair with a clear non-zero vertical match.
         let mut is_upward = false;
-        for pair in kept.windows(2) {
-            let a = crop_rows(&pair[0], top_trim, pair[0].height() - bottom_trim);
-            let b = crop_rows(&pair[1], top_trim, pair[1].height() - bottom_trim);
+        let dir_src: &[RgbaImage] = masked.as_deref().unwrap_or(&bodies);
+        for i in 0..dir_src.len().saturating_sub(1) {
+            let a = &dir_src[i];
+            let b = &dir_src[i + 1];
             let min_advance = 4u32;
-            let (fwd_ov, _) = self.find_vertical_overlap(&a, &b);
+            let (fwd_ov, _) = self.find_vertical_overlap(a, b);
             let fwd_valid = fwd_ov.is_some_and(|ov| ov < b.height().saturating_sub(min_advance));
             if fwd_valid {
                 break;
             }
-            let (rev_ov, _) = self.find_vertical_overlap(&b, &a);
+            if masked.is_some() {
+                let (ufwd, _) = self.find_vertical_overlap(&bodies[i], &bodies[i + 1]);
+                if ufwd.is_some_and(|ov| ov < bodies[i + 1].height().saturating_sub(min_advance)) {
+                    break;
+                }
+            }
+            let (rev_ov, _) = self.find_vertical_overlap(b, a);
             let rev_valid = rev_ov.is_some_and(|ov| ov < a.height().saturating_sub(min_advance));
             if rev_valid {
                 is_upward = true;
                 break;
             }
+            if masked.is_some() {
+                let (urev, _) = self.find_vertical_overlap(&bodies[i + 1], &bodies[i]);
+                if urev.is_some_and(|ov| ov < bodies[i].height().saturating_sub(min_advance)) {
+                    is_upward = true;
+                    break;
+                }
+            }
         }
         if is_upward {
             kept.reverse();
+            bodies.reverse();
+            if let Some(ref mut m) = masked {
+                m.reverse();
+            }
         }
 
         let header_band = if top_trim > 0 {
@@ -117,11 +146,6 @@ impl ScrollStitcher {
             None
         };
 
-        let bodies: Vec<RgbaImage> = kept
-            .iter()
-            .map(|f| crop_rows(f, top_trim, f.height() - bottom_trim))
-            .collect();
-
         let chrome_h = top_trim + bottom_trim;
         let max_body_h = self.max_output_height.saturating_sub(chrome_h).max(1);
 
@@ -130,6 +154,13 @@ impl ScrollStitcher {
         } else {
             bodies[0].clone()
         };
+        let mut match_canvas = masked.as_ref().map(|m| {
+            if m[0].height() > max_body_h {
+                crop_rows(&m[0], 0, max_body_h)
+            } else {
+                m[0].clone()
+            }
+        });
         let mut gaps = Vec::new();
         let mut seam_ys = Vec::new();
         let mut reached_limit = bodies[0].height() > max_body_h;
@@ -137,7 +168,17 @@ impl ScrollStitcher {
         if !reached_limit {
             const MIN_ADVANCE: u32 = 4;
             for (frame_idx, curr) in bodies.iter().enumerate().skip(1) {
-                let (overlap, score) = self.find_vertical_overlap(&canvas, curr);
+                let masked_curr = masked.as_ref().map(|m| &m[frame_idx]);
+                let (mut overlap, mut score) = match (&match_canvas, masked_curr) {
+                    (Some(mc), Some(mcurr)) => self.find_vertical_overlap(mc, mcurr),
+                    _ => (None, 0.0),
+                };
+                if overlap.is_none() {
+                    let (uov, uscore) = self.find_vertical_overlap(&canvas, curr);
+                    overlap = uov;
+                    score = score.max(uscore);
+                }
+
                 match overlap {
                     Some(ov) if ov >= curr.height().saturating_sub(MIN_ADVANCE) => {
                         // Zero or tiny scroll (e.g. hover/caret change): skip without gap or seam.
@@ -154,6 +195,9 @@ impl ScrollStitcher {
                         seam_ys.push(seam_y);
                         let take_h = tail_h.min(remaining);
                         canvas = append_cropped_rows(canvas, curr, ov, ov + take_h);
+                        if let (Some(mc), Some(mcurr)) = (match_canvas.take(), masked_curr) {
+                            match_canvas = Some(append_cropped_rows(mc, mcurr, ov, ov + take_h));
+                        }
                         if take_h < tail_h || canvas.height() >= max_body_h {
                             reached_limit = true;
                             break;
@@ -161,7 +205,11 @@ impl ScrollStitcher {
                     }
                     _ => {
                         // Before declaring a gap, check if user scrolled backward into already-captured content.
-                        if self.is_contained_in_canvas(&canvas, curr) {
+                        let contained_masked = match (&match_canvas, masked_curr) {
+                            (Some(mc), Some(mcurr)) => self.is_contained_in_canvas(mc, mcurr),
+                            _ => false,
+                        };
+                        if contained_masked || self.is_contained_in_canvas(&canvas, curr) {
                             continue;
                         }
                         let remaining = max_body_h.saturating_sub(canvas.height());
@@ -178,6 +226,9 @@ impl ScrollStitcher {
                         });
                         let take_h = curr.height().min(remaining);
                         canvas = append_cropped_rows(canvas, curr, 0, take_h);
+                        if let (Some(mc), Some(mcurr)) = (match_canvas.take(), masked_curr) {
+                            match_canvas = Some(append_cropped_rows(mc, mcurr, 0, take_h));
+                        }
                         if take_h < curr.height() || canvas.height() >= max_body_h {
                             reached_limit = true;
                             break;
@@ -465,14 +516,15 @@ impl ScrollStitcher {
                     continue;
                 }
                 let canvas_start_y = canvas.height() - overlap;
-                let mae = region_rgb_mae(canvas, canvas_start_y, curr, 0, overlap, match_w);
-                if mae <= self.max_overlap_mae
-                    && (mae + 0.5 < best_mae
-                        || ((mae - best_mae).abs() <= 0.5
-                            && best_overlap.is_none_or(|bo| overlap > bo)))
-                {
-                    best_mae = mae;
-                    best_overlap = Some(overlap);
+                if let Some(mae) = overlap_fg_mae(canvas, canvas_start_y, curr, 0, overlap, match_w) {
+                    if mae <= self.max_overlap_mae
+                        && (mae + 0.5 < best_mae
+                            || ((mae - best_mae).abs() <= 0.5
+                                && best_overlap.is_none_or(|bo| overlap > bo)))
+                    {
+                        best_mae = mae;
+                        best_overlap = Some(overlap);
+                    }
                 }
             }
         }
@@ -593,9 +645,10 @@ impl ScrollStitcher {
             for fy in start..=end {
                 if let Some((canvas_start_y, score)) = eval(fy, 1) {
                     if score >= self.min_confidence {
-                        let mae = region_rgb_mae(canvas, canvas_start_y, curr, 0, curr_h, match_w);
-                        if mae <= self.max_overlap_mae {
-                            return true;
+                        if let Some(mae) = overlap_fg_mae(canvas, canvas_start_y, curr, 0, curr_h, match_w) {
+                            if mae <= self.max_overlap_mae {
+                                return true;
+                            }
                         }
                     }
                 }
@@ -603,6 +656,145 @@ impl ScrollStitcher {
         }
         false
     }
+}
+
+fn overlap_fg_mae(
+    a: &RgbaImage,
+    ay: u32,
+    b: &RgbaImage,
+    by: u32,
+    rows: u32,
+    match_w: u32,
+) -> Option<f32> {
+    let a_raw = a.as_raw();
+    let b_raw = b.as_raw();
+    let a_stride = (a.width() as usize) * 4;
+    let b_stride = (b.width() as usize) * 4;
+    let mut sum = 0u64;
+    let mut both_fg = 0u64;
+    let mut either_fg = 0u64;
+    for r in 0..rows as usize {
+        let ao = (ay as usize + r) * a_stride;
+        let bo = (by as usize + r) * b_stride;
+        for c in 0..match_w as usize {
+            let ap = ao + c * 4;
+            let bp = bo + c * 4;
+            let afg = a_raw[ap + 3] > 0;
+            let bfg = b_raw[bp + 3] > 0;
+            if afg || bfg {
+                either_fg += 1;
+            }
+            if afg && bfg {
+                both_fg += 1;
+                sum += (a_raw[ap] as i32 - b_raw[bp] as i32).unsigned_abs() as u64;
+                sum += (a_raw[ap + 1] as i32 - b_raw[bp + 1] as i32).unsigned_abs() as u64;
+                sum += (a_raw[ap + 2] as i32 - b_raw[bp + 2] as i32).unsigned_abs() as u64;
+            }
+        }
+    }
+    let total = (rows as u64) * (match_w as u64);
+    if both_fg == 0 || both_fg * 50 < total || both_fg * 100 < either_fg * 25 {
+        return None;
+    }
+    Some((sum as f32) / ((both_fg * 3) as f32))
+}
+
+fn estimate_static_background(frames: &[RgbaImage]) -> Option<Vec<[u8; 3]>> {
+    if frames.len() < 3 {
+        return None;
+    }
+    let (w, h) = frames[0].dimensions();
+    if w == 0 || h == 0 || frames.iter().any(|f| f.dimensions() != (w, h)) {
+        return None;
+    }
+
+    let max_samples = 15usize.min(frames.len());
+    let mut sampled: Vec<&[u8]> = Vec::with_capacity(max_samples);
+    for i in 0..max_samples {
+        let idx = if max_samples == frames.len() {
+            i
+        } else {
+            (i * (frames.len() - 1)) / (max_samples - 1)
+        };
+        sampled.push(frames[idx].as_raw());
+    }
+
+    let n_pixels = (w as usize) * (h as usize);
+    let n_frames = sampled.len();
+    let min_agree = (n_frames * 6).div_ceil(10);
+    let mut median_rgb = vec![[0u8; 3]; n_pixels];
+    let mut static_count = 0usize;
+    let mut sum_luma = 0.0f64;
+    let mut sq_luma = 0.0f64;
+
+    let mut r_buf = [0u8; 15];
+    let mut g_buf = [0u8; 15];
+    let mut b_buf = [0u8; 15];
+
+    for (p, med_slot) in median_rgb.iter_mut().enumerate() {
+        let off = p * 4;
+        for (s, raw) in sampled.iter().enumerate() {
+            r_buf[s] = raw[off];
+            g_buf[s] = raw[off + 1];
+            b_buf[s] = raw[off + 2];
+        }
+        let mid = n_frames / 2;
+        r_buf[..n_frames].select_nth_unstable(mid);
+        g_buf[..n_frames].select_nth_unstable(mid);
+        b_buf[..n_frames].select_nth_unstable(mid);
+        let mr = r_buf[mid];
+        let mg = g_buf[mid];
+        let mb = b_buf[mid];
+        *med_slot = [mr, mg, mb];
+
+        let mut agree = 0usize;
+        for raw in &sampled {
+            if raw[off].abs_diff(mr) <= 12
+                && raw[off + 1].abs_diff(mg) <= 12
+                && raw[off + 2].abs_diff(mb) <= 12
+            {
+                agree += 1;
+            }
+        }
+        if agree >= min_agree {
+            static_count += 1;
+            let lum = 0.299 * (mr as f64) + 0.587 * (mg as f64) + 0.114 * (mb as f64);
+            sum_luma += lum;
+            sq_luma += lum * lum;
+        }
+    }
+
+    if static_count == 0 {
+        return None;
+    }
+    let static_fraction = (static_count as f64) / (n_pixels as f64);
+    let mean = sum_luma / (static_count as f64);
+    let stddev = ((sq_luma / (static_count as f64)) - mean * mean).max(0.0).sqrt();
+
+    // Only mask when a textured/non-uniform wallpaper covers >= 25% of frames; solid backgrounds need no mask.
+    if static_fraction >= 0.25 && stddev >= 4.0 {
+        Some(median_rgb)
+    } else {
+        None
+    }
+}
+
+fn mask_foreground(img: &RgbaImage, bg: &[[u8; 3]]) -> RgbaImage {
+    let raw = img.as_raw();
+    let mut out = vec![0u8; raw.len()];
+    for (p, chunk) in raw.as_chunks::<4>().0.iter().enumerate() {
+        let [br, bg_g, bb] = bg[p];
+        let dst = &mut out[p * 4..(p + 1) * 4];
+        if chunk[0].abs_diff(br) <= 14
+            && chunk[1].abs_diff(bg_g) <= 14
+            && chunk[2].abs_diff(bb) <= 14
+        {
+            dst.copy_from_slice(&[128, 128, 128, 0]);
+        } else {
+            dst.copy_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
+        }
+    }
+    RgbaImage::from_raw(img.width(), img.height(), out).unwrap_or_else(|| img.clone())
 }
 
 fn append_cropped_rows(canvas: RgbaImage, src: &RgbaImage, y_start: u32, y_end: u32) -> RgbaImage {
@@ -1006,5 +1198,95 @@ mod tests {
         let res = stitcher.stitch(&frames).expect("stitch");
         assert!(res.reached_limit);
         assert!(res.image.height() <= 600, "h={}", res.image.height());
+    }
+
+    fn noise_wallpaper(w: u32, h: u32, seed: u64) -> RgbaImage {
+        let mut img = RgbaImage::new(w, h);
+        let mut s = seed;
+        let mut next = || -> u64 {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s >> 32
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let r = (30 + (next() % 61)) as u8;
+                let g = (90 + (next() % 81)) as u8;
+                let b = (30 + (next() % 61)) as u8;
+                img.put_pixel(x, y, Rgba([r, g, b, 255]));
+            }
+        }
+        // Bright pitch field lines at fixed positions
+        fill_rect(&mut img, 0, h / 2, w, h / 2 + 3, [235, 240, 230, 255]);
+        fill_rect(&mut img, w / 3, 0, w / 3 + 3, h, [235, 240, 230, 255]);
+        img
+    }
+
+    fn chat_overlay_page(w: u32, h: u32) -> RgbaImage {
+        let mut page = RgbaImage::from_pixel(w, h, Rgba([0, 0, 0, 0]));
+        let mut s = 7u64;
+        let mut next = || -> u32 {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (s >> 32) as u32
+        };
+        let mut y = 16u32;
+        while y + 70 < h {
+            let bh = 28 + (next() % 34);
+            let bw = 120 + (next() % (w / 2 - 40).max(40));
+            let bx = if (next() % 2) == 0 { 16 } else { w / 2 - 10 };
+            fill_rect(&mut page, bx, y, (bx + bw).min(w - 16), y + bh, [32, 36, 34, 255]);
+            fill_rect(
+                &mut page,
+                bx + 12,
+                y + 8,
+                (bx + bw - 20).min(w - 24),
+                y + 15,
+                [230, 236, 225, 255],
+            );
+            if bh >= 42 {
+                fill_rect(
+                    &mut page,
+                    bx + 12,
+                    y + 22,
+                    (bx + bw / 2 + 24).min(w - 24),
+                    y + 28,
+                    [230, 236, 225, 255],
+                );
+            }
+            y += 38 + (next() % 47);
+        }
+        page
+    }
+
+    fn compose_over_wallpaper(wall: &RgbaImage, page: &RgbaImage, off_y: u32, h: u32) -> RgbaImage {
+        let w = wall.width();
+        let mut out = RgbaImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let p = *page.get_pixel(x, y + off_y);
+                let px = if p[3] > 0 { p } else { *wall.get_pixel(x, y) };
+                out.put_pixel(x, y, px);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn stitches_chat_over_fixed_wallpaper_background() {
+        let w = 420u32;
+        let vp_h = 300u32;
+        let wall = noise_wallpaper(w, vp_h, 99);
+        let page = chat_overlay_page(w, 900);
+        let frames: Vec<RgbaImage> = [0u32, 170, 340, 510, 600]
+            .iter()
+            .map(|&off| compose_over_wallpaper(&wall, &page, off, vp_h))
+            .collect();
+
+        let res = ScrollStitcher::default().stitch(&frames).expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert!(
+            (res.image.height() as i32 - 900).abs() <= 4,
+            "h={}",
+            res.image.height()
+        );
     }
 }

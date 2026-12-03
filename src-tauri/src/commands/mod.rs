@@ -2,7 +2,7 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::Local;
 use image::{ImageFormat, RgbaImage};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::thread;
@@ -1169,6 +1169,59 @@ pub fn export_composite_pdf(
     Ok(saved.to_string_lossy().into_owned())
 }
 
+pub fn resolve_export_dir(
+    setting: Option<&str>,
+    pictures: Option<PathBuf>,
+    fallback: PathBuf,
+) -> PathBuf {
+    if let Some(custom) = setting.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(custom);
+    }
+    pictures.unwrap_or(fallback).join("ScrollForge")
+}
+
+#[tauri::command]
+pub fn get_default_export_dir(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let setting_dir = {
+        let guard = lock_state(&state);
+        guard.settings.default_export_dir.clone()
+    };
+    let pictures = app.path().picture_dir().ok();
+    let fallback = app
+        .path()
+        .document_dir()
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let dir = resolve_export_dir(setting_dir.as_deref(), pictures, fallback);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create default export folder: {e}"))?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn reveal_in_folder(path: String) -> Result<(), String> {
+    let p = Path::new(&path);
+    if !p.exists() {
+        return Err(format!("Path not found: {}", p.display()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("explorer");
+        if p.is_file() {
+            cmd.raw_arg(format!("/select,\"{}\"", p.display()));
+        } else {
+            cmd.arg(p);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Reveal in folder is only supported on Windows".to_string())
+    }
+}
+
 #[allow(dead_code)]
 fn _ensure_image_formats_linked() -> ImageFormat {
     ImageFormat::Png
@@ -1231,5 +1284,27 @@ mod tests {
         assert_eq!(auto_scroll_wheel_delta(300, true), 120);
         assert_eq!(auto_scroll_wheel_delta(1000, false), -480);
         assert_eq!(auto_scroll_wheel_delta(50, true), 120);
+    }
+
+    #[test]
+    fn resolve_export_dir_uses_setting_or_pictures_scrollforge() {
+        let fb = PathBuf::from("C:\\Docs");
+        let pics = PathBuf::from("C:\\Pictures");
+        assert_eq!(
+            resolve_export_dir(Some(" D:\\Custom "), Some(pics.clone()), fb.clone()),
+            PathBuf::from("D:\\Custom")
+        );
+        assert_eq!(
+            resolve_export_dir(Some("   "), Some(pics.clone()), fb.clone()),
+            pics.join("ScrollForge")
+        );
+        assert_eq!(resolve_export_dir(None, None, fb.clone()), fb.join("ScrollForge"));
+    }
+
+    #[test]
+    fn reveal_in_folder_rejects_missing_path() {
+        let err = reveal_in_folder("Z:\\definitely\\missing\\file.png".to_string())
+            .expect_err("missing path error");
+        assert!(err.contains("Path not found"));
     }
 }

@@ -126,6 +126,8 @@ pub fn run() {
             commands::save_all_frames,
             commands::copy_composite_image,
             commands::export_composite_pdf,
+            commands::get_default_export_dir,
+            commands::reveal_in_folder,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| eprintln!("ScrollForge error: {err}"));

@@ -129,6 +129,31 @@ export async function pasteClipboardImage(): Promise<ImagePayload> {
   return tauriInvoke<ImagePayload>("paste_clipboard_image");
 }
 
+let cachedExportDir: string | null | undefined;
+
+export async function getDefaultExportDir(): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  if (cachedExportDir !== undefined) {
+    return cachedExportDir;
+  }
+  try {
+    const dir = await tauriInvoke<string>("get_default_export_dir");
+    cachedExportDir = dir;
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
+export async function revealInFolder(path: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await tauriInvoke<void>("reveal_in_folder", { path });
+}
+
 export async function saveCompositeDialog(
   pngBase64: string,
   defaultName: string,
@@ -140,9 +165,15 @@ export async function saveCompositeDialog(
     link.click();
     return defaultName;
   }
+  const dir = await getDefaultExportDir();
+  let defaultPath = defaultName;
+  if (dir) {
+    const { join } = await import("@tauri-apps/api/path");
+    defaultPath = await join(dir, defaultName);
+  }
   const { save } = await import("@tauri-apps/plugin-dialog");
   const path = await save({
-    defaultPath: defaultName,
+    defaultPath,
     filters: [
       { name: "PNG Image", extensions: ["png"] },
       { name: "JPEG Image", extensions: ["jpg", "jpeg"] },
@@ -156,14 +187,20 @@ export async function saveCompositeDialog(
 export async function saveAllFramesDialog(
   pngBase64: string,
   prefix: string,
-): Promise<number | null> {
+): Promise<{ count: number; dir: string } | null> {
   if (!isTauriRuntime()) {
     return null;
   }
+  const defaultPath = await getDefaultExportDir();
   const { open } = await import("@tauri-apps/plugin-dialog");
-  const dir = await open({ directory: true, multiple: false });
+  const dir = await open({
+    directory: true,
+    multiple: false,
+    defaultPath: defaultPath ?? undefined,
+  });
   if (!dir || Array.isArray(dir)) return null;
-  return tauriInvoke<number>("save_all_frames", { pngBase64, dir, prefix });
+  const count = await tauriInvoke<number>("save_all_frames", { pngBase64, dir, prefix });
+  return { count, dir };
 }
 
 export async function copyCompositeImage(pngBase64: string): Promise<void> {
@@ -181,9 +218,16 @@ export async function exportCompositePdfDialog(
   if (!isTauriRuntime()) {
     return null;
   }
+  const pdfName = defaultName.replace(/\.[^.]+$/, "") + ".pdf";
+  const dir = await getDefaultExportDir();
+  let defaultPath = pdfName;
+  if (dir) {
+    const { join } = await import("@tauri-apps/api/path");
+    defaultPath = await join(dir, pdfName);
+  }
   const { save } = await import("@tauri-apps/plugin-dialog");
   const path = await save({
-    defaultPath: defaultName.replace(/\.[^.]+$/, "") + ".pdf",
+    defaultPath,
     filters: [{ name: "PDF Document", extensions: ["pdf"] }],
   });
   if (!path) return null;

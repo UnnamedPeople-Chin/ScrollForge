@@ -34,6 +34,7 @@ import {
   openImageDialog,
   openImageFile,
   pasteClipboardImage,
+  revealInFolder,
   saveAllFramesDialog,
   saveCompositeDialog,
   takeLatestCapture,
@@ -515,7 +516,19 @@ function StudioApp() {
       if (saved) {
         pushToast({
           kind: "success",
-          message: `Saved · ${pathBasename(saved)}`,
+          message: "Saved",
+          subtitle: pathBasename(saved),
+          actionLabel: isTauriRuntime() ? "Show in folder" : undefined,
+          onAction: isTauriRuntime()
+            ? () =>
+                void revealInFolder(saved).catch((err) =>
+                  pushToast({
+                    kind: "error",
+                    message: "Couldn't open folder",
+                    subtitle: err instanceof Error ? err.message : String(err),
+                  }),
+                )
+            : undefined,
         });
       }
     } catch (err) {
@@ -534,12 +547,23 @@ function StudioApp() {
     try {
       const b64 = exportCompositePngBase64(baseImage, doc);
       const prefix = doc.filename.replace(/\.[^.]+$/, "") || "scrollforge";
-      const count = await saveAllFramesDialog(b64, prefix);
-      if (count !== null) {
+      const res = await saveAllFramesDialog(b64, prefix);
+      if (res) {
         pushToast({
           kind: "success",
-          message: `Saved ${count} files`,
-          subtitle: prefix,
+          message: `Saved ${res.count} files`,
+          subtitle: pathBasename(res.dir),
+          actionLabel: isTauriRuntime() ? "Show in folder" : undefined,
+          onAction: isTauriRuntime()
+            ? () =>
+                void revealInFolder(res.dir).catch((err) =>
+                  pushToast({
+                    kind: "error",
+                    message: "Couldn't open folder",
+                    subtitle: err instanceof Error ? err.message : String(err),
+                  }),
+                )
+            : undefined,
         });
       }
     } catch (err) {
@@ -579,7 +603,19 @@ function StudioApp() {
         if (saved) {
           pushToast({
             kind: "success",
-            message: `PDF exported · ${pathBasename(saved)}`,
+            message: "PDF exported",
+            subtitle: pathBasename(saved),
+            actionLabel: isTauriRuntime() ? "Show in folder" : undefined,
+            onAction: isTauriRuntime()
+              ? () =>
+                  void revealInFolder(saved).catch((err) =>
+                    pushToast({
+                      kind: "error",
+                      message: "Couldn't open folder",
+                      subtitle: err instanceof Error ? err.message : String(err),
+                    }),
+                  )
+              : undefined,
           });
         }
       } catch (err) {
