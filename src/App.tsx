@@ -15,6 +15,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { StatusFooter } from "./components/StatusFooter";
 import { ToastStack, type ToastItem } from "./components/Toast";
 import { ToolDock } from "./components/ToolDock";
+import { TrayMenuView } from "./components/TrayMenuView";
 import {
   addAnnotation,
   applyCrop,
@@ -194,7 +195,7 @@ function StudioApp() {
   const [restitching, setRestitching] = useState<boolean>(false);
   const [ocrModal, setOcrModal] = useState<OcrModalState>(EMPTY_OCR_MODAL);
   const [recentCaptures, setRecentCaptures] = useState<RecentCaptureEntry[]>([]);
-  const [appVersion, setAppVersion] = useState<string>("0.5.0");
+  const [appVersion, setAppVersion] = useState<string>("0.5.1");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -278,6 +279,8 @@ function StudioApp() {
     let disposed = false;
     let startupTimer: number | null = null;
     let unlistenHistory: (() => void) | null = null;
+    let unlistenOpenSettings: (() => void) | null = null;
+    let unlistenSettingsUpdated: (() => void) | null = null;
 
     void getSettings().then((s) => {
       if (disposed) return;
@@ -332,16 +335,40 @@ function StudioApp() {
         if (disposed) fn();
         else unlistenHistory = fn;
       });
+      void listenEvent<void>("open-settings", () => {
+        if (disposed) return;
+        void getDefaultExportDir().then(setResolvedExportDir).catch(() => {});
+        setSettingsSection("general");
+        setSettingsSaveError(null);
+        setSettingsOpen(true);
+      }).then((fn) => {
+        if (disposed) fn();
+        else unlistenOpenSettings = fn;
+      });
+      void listenEvent<AppSettings>("settings-updated", (next) => {
+        if (disposed) return;
+        settingsRef.current = next;
+        setSettingsState(next);
+        const nextTheme: ThemeMode = next.theme === "light" ? "light" : "dark";
+        if (document.documentElement.dataset.theme !== nextTheme) {
+          applyTheme(nextTheme, false);
+        }
+      }).then((fn) => {
+        if (disposed) fn();
+        else unlistenSettingsUpdated = fn;
+      });
     }
 
     return () => {
       disposed = true;
       if (startupTimer !== null) window.clearTimeout(startupTimer);
       if (unlistenHistory) unlistenHistory();
+      if (unlistenOpenSettings) unlistenOpenSettings();
+      if (unlistenSettingsUpdated) unlistenSettingsUpdated();
       void updateHandleRef.current?.close();
       updateHandleRef.current = null;
     };
-  }, []);
+  }, [applyTheme]);
 
   const fitToViewport = useCallback((docWidth: number, docHeight: number) => {
     const el = stageRef.current;
@@ -1663,6 +1690,7 @@ export function App() {
   if (hash === "#/region-selector") return <RegionSelectorView />;
   if (hash === "#/region-border") return <RegionBorderView />;
   if (hash === "#/capture-hud") return <CaptureHudView />;
+  if (hash === "#/tray-menu") return <TrayMenuView />;
   if (hash.startsWith("#/pin")) return <PinnedWindowView />;
   return <StudioApp />;
 }

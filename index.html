@@ -5,7 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ScrollForge</title>
     <script>
-      if (location.hash === "#/region-border" || location.hash === "#/capture-hud") {
+      if (
+        location.hash === "#/region-border" ||
+        location.hash === "#/capture-hud" ||
+        location.hash === "#/tray-menu"
+      ) {
         document.documentElement.dataset.overlay = "transparent";
       }
       try {

@@ -4,7 +4,7 @@
   <p><strong>Windows scrolling screenshot capture, Rust auto-stitching, and non-destructive annotation studio.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-0.5.0-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.5.0" />
+    <img src="https://img.shields.io/badge/version-0.5.1-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.5.1" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square&labelColor=18181b" alt="Windows 10 and 11" />
     <img src="https://img.shields.io/badge/framework-Tauri%20v2-ffc131?style=flat-square&logo=tauri&logoColor=white&labelColor=18181b" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/backend-Rust%202021-ea580c?style=flat-square&logo=rust&logoColor=white&labelColor=18181b" alt="Rust" />
@@ -66,7 +66,7 @@ ScrollForge runs quietly in the Windows system tray as a native desktop app buil
 ## Key Features
 
 ### Capture & System Tray
-- **Tray-first single instance:** Launches cleanly into the Windows notification tray via `tauri-plugin-single-instance`, reopening the studio window when triggered from the tray or hotkey.
+- **Tray-first single instance & custom animated tray popover:** Launches cleanly into the Windows notification tray via `tauri-plugin-single-instance`, with a custom theme-synced animated tray popover positioned outside the taskbar/icon area plus left-click instant capture.
 - **Global capture hotkeys:** Trigger region selection with customizable primary and secondary hotkeys (`F9` and `Ctrl+Alt+S` by default) from any application, rebindable live in Settings, and cancel cleanly with `Esc x2` or Right-Click.
 - **Capture-invisible overlay:** Applies `WDA_EXCLUDEFROMCAPTURE` (with `GetWindowDisplayAffinity` verification) plus smart HUD placement (`place_hud`) so borders and controls never leak into frames.
 - **Manual and Auto Scroll modes:** Supports self-paced manual scrolling (auto-captures as the viewport settles) and automated Win32 `SendInput` wheel scrolling with configurable speed (`Slow`, `Normal`, `Fast`) and a downward/upward direction toggle.
@@ -165,8 +165,8 @@ npm run tauri build
 
 Built installers are output under:
 - `src-tauri/target/release/scrollforge.exe`
-- `src-tauri/target/release/bundle/nsis/ScrollForge_0.5.0_x64-setup.exe`
-- `src-tauri/target/release/bundle/msi/ScrollForge_0.5.0_x64_en-US.msi`
+- `src-tauri/target/release/bundle/nsis/ScrollForge_0.5.1_x64-setup.exe`
+- `src-tauri/target/release/bundle/msi/ScrollForge_0.5.1_x64_en-US.msi`
 
 ### Verification Commands
 

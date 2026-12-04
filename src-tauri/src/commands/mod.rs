@@ -75,6 +75,27 @@ pub struct CaptureProgressPayload {
     pub reached_limit: bool,
 }
 
+pub const TRAY_MENU_LOGICAL_W: f64 = 292.0;
+pub const TRAY_MENU_LOGICAL_H: f64 = 276.0;
+pub const TRAY_MENU_SHADOW_PAD: f64 = 12.0;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrayMenuOpenPayload {
+    pub seq: u64,
+    pub direction: String,
+    pub theme: String,
+    pub capture_hotkey: String,
+    pub capture_hotkey_alt: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrayMenuPlacement {
+    pub x: i32,
+    pub y: i32,
+    pub direction: &'static str,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureFailedPayload {
     pub message: String,
@@ -214,6 +235,227 @@ pub fn place_hud(
     None
 }
 
+/// Places the custom transparent tray popover strictly outside the taskbar / tray icon
+/// while keeping the visible card (inset by `shadow_pad`) inside `work_area`.
+#[allow(clippy::too_many_arguments)]
+pub fn place_tray_menu(
+    anchor_x: i32,
+    anchor_y: i32,
+    icon_rect: Option<LogicalRect>,
+    work_area: LogicalRect,
+    win_w: i32,
+    win_h: i32,
+    shadow_pad: i32,
+    gap: i32,
+) -> TrayMenuPlacement {
+    let edge = gap.max(4);
+    let clamp_x = |preferred: i32| -> i32 {
+        let min_x = work_area.x + edge - shadow_pad;
+        let max_x = (work_area.x + work_area.width - win_w + shadow_pad - edge).max(min_x);
+        preferred.clamp(min_x, max_x)
+    };
+    let clamp_y = |preferred: i32| -> i32 {
+        let min_y = work_area.y + edge - shadow_pad;
+        let max_y = (work_area.y + work_area.height - win_h + shadow_pad - edge).max(min_y);
+        preferred.clamp(min_y, max_y)
+    };
+
+    let work_bottom = work_area.y + work_area.height;
+    let work_right = work_area.x + work_area.width;
+
+    // 1. Standard bottom taskbar
+    if anchor_y >= work_bottom {
+        let y = work_bottom - win_h + shadow_pad - gap;
+        let x = clamp_x(anchor_x - win_w / 2);
+        return TrayMenuPlacement {
+            x,
+            y: clamp_y(y),
+            direction: "up",
+        };
+    }
+
+    // 2. Top taskbar
+    if anchor_y < work_area.y {
+        let y = work_area.y + gap - shadow_pad;
+        let x = clamp_x(anchor_x - win_w / 2);
+        return TrayMenuPlacement {
+            x,
+            y: clamp_y(y),
+            direction: "down",
+        };
+    }
+
+    // 3. Left vertical taskbar
+    if anchor_x < work_area.x {
+        let x = work_area.x + gap - shadow_pad;
+        let y = clamp_y(anchor_y - win_h / 2);
+        return TrayMenuPlacement {
+            x: clamp_x(x),
+            y,
+            direction: "right",
+        };
+    }
+
+    // 4. Right vertical taskbar
+    if anchor_x >= work_right {
+        let x = work_right - win_w + shadow_pad - gap;
+        let y = clamp_y(anchor_y - win_h / 2);
+        return TrayMenuPlacement {
+            x: clamp_x(x),
+            y,
+            direction: "left",
+        };
+    }
+
+    // 5. Icon inside work area (e.g. Windows 11 overflow flyout): never cover the icon itself.
+    let icon = icon_rect.unwrap_or(LogicalRect {
+        x: anchor_x - 12,
+        y: anchor_y - 12,
+        width: 24,
+        height: 24,
+    });
+    let above_y = icon.y - gap - (win_h - shadow_pad);
+    if above_y + shadow_pad >= work_area.y + edge {
+        return TrayMenuPlacement {
+            x: clamp_x(anchor_x - win_w / 2),
+            y: above_y,
+            direction: "up",
+        };
+    }
+    let left_x = icon.x - gap - (win_w - shadow_pad);
+    if left_x + shadow_pad >= work_area.x + edge {
+        return TrayMenuPlacement {
+            x: left_x,
+            y: clamp_y(anchor_y - win_h / 2),
+            direction: "left",
+        };
+    }
+    let below_y = icon.y + icon.height + gap - shadow_pad;
+    TrayMenuPlacement {
+        x: clamp_x(anchor_x - win_w / 2),
+        y: clamp_y(below_y),
+        direction: "down",
+    }
+}
+
+pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window("tray-menu") {
+        return Ok(existing);
+    }
+    let win = WebviewWindowBuilder::new(
+        app,
+        "tray-menu",
+        WebviewUrl::App("index.html#/tray-menu".into()),
+    )
+    .title("ScrollForge Tray Menu")
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .visible(false)
+    .inner_size(TRAY_MENU_LOGICAL_W, TRAY_MENU_LOGICAL_H)
+    .build()
+    .map_err(|e| format!("Failed to create tray menu window: {e}"))?;
+    let _ = exclude_overlay_window(&win, true);
+    Ok(win)
+}
+
+pub fn hide_tray_menu_immediate(app: &AppHandle) {
+    {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.tray_menu_seq = guard.tray_menu_seq.wrapping_add(1);
+        guard.tray_menu_opened_at = None;
+    }
+    if let Some(win) = app.get_webview_window("tray-menu") {
+        let _ = win.hide();
+    }
+}
+
+pub fn hide_tray_menu_animated(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("tray-menu") else {
+        return;
+    };
+    if !win.is_visible().unwrap_or(false) {
+        return;
+    }
+    let seq = {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.tray_menu_opened_at = None;
+        guard.tray_menu_seq
+    };
+    let _ = app.emit_to("tray-menu", "tray-menu-close", ());
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio_sleep_ms(140).await;
+        let still_same = {
+            let state = handle.state::<AppState>();
+            let guard = lock_state(&state);
+            guard.tray_menu_seq == seq
+        };
+        if still_same {
+            if let Some(w) = handle.get_webview_window("tray-menu") {
+                let _ = w.hide();
+            }
+        }
+    });
+}
+
+pub fn toggle_tray_menu_at(
+    app: &AppHandle,
+    phys_x: i32,
+    phys_y: i32,
+    icon_rect: Option<LogicalRect>,
+) {
+    if let Some(existing) = app.get_webview_window("tray-menu") {
+        if existing.is_visible().unwrap_or(false) {
+            hide_tray_menu_animated(app);
+            return;
+        }
+    }
+
+    let Ok(win) = ensure_tray_menu_window(app) else {
+        return;
+    };
+
+    let scale = get_scale_for_point(phys_x, phys_y);
+    let work_area = get_monitor_work_rect_physical(phys_x, phys_y);
+    let win_w = (TRAY_MENU_LOGICAL_W * scale).round().max(220.0) as i32;
+    let win_h = (TRAY_MENU_LOGICAL_H * scale).round().max(200.0) as i32;
+    let shadow_pad = (TRAY_MENU_SHADOW_PAD * scale).round() as i32;
+    let gap = (8.0 * scale).round() as i32;
+
+    let placement = place_tray_menu(
+        phys_x, phys_y, icon_rect, work_area, win_w, win_h, shadow_pad, gap,
+    );
+
+    let (seq, settings) = {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.tray_menu_seq = guard.tray_menu_seq.wrapping_add(1);
+        guard.tray_menu_opened_at = Some(Instant::now());
+        (guard.tray_menu_seq, guard.settings.clone())
+    };
+
+    let _ = win.set_size(PhysicalSize::new(win_w as u32, win_h as u32));
+    let _ = win.set_position(PhysicalPosition::new(placement.x, placement.y));
+    let _ = win.show();
+    let _ = win.set_focus();
+
+    let payload = TrayMenuOpenPayload {
+        seq,
+        direction: placement.direction.to_string(),
+        theme: settings.theme,
+        capture_hotkey: settings.capture_hotkey,
+        capture_hotkey_alt: settings.capture_hotkey_alt,
+        version: app.package_info().version.to_string(),
+    };
+    let _ = app.emit_to("tray-menu", "tray-menu-open", payload);
+}
+
 pub fn close_overlay_windows(app: &AppHandle) {
     for label in ["region-selector", "capture-hud", "region-border"] {
         if let Some(win) = app.get_webview_window(label) {
@@ -221,6 +463,7 @@ pub fn close_overlay_windows(app: &AppHandle) {
             let _ = win.close();
         }
     }
+    hide_tray_menu_immediate(app);
 }
 
 pub fn show_main_window(app: &AppHandle) {
@@ -381,13 +624,12 @@ pub fn update_settings(
     };
 
     let clean = settings.normalized();
-    let (prev_settings, settings_path, hotkey_handle, tray_item) = {
+    let (prev_settings, settings_path, hotkey_handle) = {
         let guard = lock_state(&state);
         (
             guard.settings.clone(),
             guard.settings_path.clone(),
             guard.hotkey_handle.clone(),
-            guard.tray_capture_item.clone(),
         )
     };
 
@@ -424,19 +666,18 @@ pub fn update_settings(
     }
 
     let hint = format_hotkey_hint(&clean);
-    if let Some(item) = tray_item {
-        let _ = item.set_text(format!("Capture Area / Scroll ({hint})"));
-    }
     if let Some(tray) = app.tray_by_id("scrollforge-tray") {
         let _ = tray.set_tooltip(Some(format!(
             "ScrollForge (Left-click or {hint} to capture)"
         )));
     }
+    let _ = app.emit("settings-updated", &clean);
 
     Ok(clean)
 }
 
 pub async fn trigger_region_selection(app: AppHandle) -> Result<(), String> {
+    hide_tray_menu_immediate(&app);
     if let Some(sel) = app.get_webview_window("region-selector") {
         let _ = sel.set_focus();
         return Ok(());
@@ -1754,6 +1995,70 @@ pub fn clear_recent_captures(app: AppHandle, state: State<'_, AppState>) -> Resu
 }
 
 #[tauri::command]
+pub fn get_tray_menu_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<TrayMenuOpenPayload, String> {
+    let (seq, settings) = {
+        let guard = lock_state(&state);
+        (guard.tray_menu_seq, guard.settings.clone())
+    };
+    Ok(TrayMenuOpenPayload {
+        seq,
+        direction: "up".to_string(),
+        theme: settings.theme,
+        capture_hotkey: settings.capture_hotkey,
+        capture_hotkey_alt: settings.capture_hotkey_alt,
+        version: app.package_info().version.to_string(),
+    })
+}
+
+#[tauri::command]
+pub fn close_tray_menu(app: AppHandle) -> Result<(), String> {
+    hide_tray_menu_animated(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn run_tray_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action: String,
+) -> Result<(), String> {
+    match action.as_str() {
+        "capture" => {
+            hide_tray_menu_immediate(&app);
+            tokio_sleep_ms(30).await;
+            trigger_region_selection(app).await?;
+            Ok(())
+        }
+        "open_studio" => {
+            hide_tray_menu_animated(&app);
+            show_main_window(&app);
+            Ok(())
+        }
+        "open_settings" => {
+            hide_tray_menu_animated(&app);
+            show_main_window(&app);
+            let _ = app.emit_to("main", "open-settings", ());
+            Ok(())
+        }
+        "open_export_folder" => {
+            hide_tray_menu_animated(&app);
+            let dir = resolve_default_export_dir_for_app(&app, &state)?;
+            reveal_in_folder(dir.to_string_lossy().into_owned())
+        }
+        "quit" => {
+            hide_tray_menu_immediate(&app);
+            close_overlay_windows(&app);
+            app.exit(0);
+            Ok(())
+        }
+        other => Err(format!("Unknown tray action: {other}")),
+    }
+}
+
+#[tauri::command]
 pub fn open_releases_page() -> Result<(), String> {
     const RELEASES_URL: &str = "https://github.com/UnnamedPeople-Chin/ScrollForge/releases";
     #[cfg(windows)]
@@ -1860,5 +2165,56 @@ mod tests {
         let err = reveal_in_folder("Z:\\definitely\\missing\\file.png".to_string())
             .expect_err("missing path error");
         assert!(err.contains("Path not found"));
+    }
+
+    #[test]
+    fn place_tray_menu_bottom_taskbar_never_overlaps_taskbar_or_clips_right_edge() {
+        let work = r(0, 0, 1920, 1032);
+        // Click on tray icon inside bottom taskbar (y = 1056) near right edge (x = 1860)
+        let placed = place_tray_menu(1860, 1056, None, work, 292, 276, 12, 8);
+        assert_eq!(placed.direction, "up");
+        let card_bottom = placed.y + 276 - 12;
+        let card_right = placed.x + 292 - 12;
+        let card_left = placed.x + 12;
+        assert!(
+            card_bottom <= work.y + work.height - 8,
+            "card_bottom {card_bottom} must stay above taskbar {}",
+            work.y + work.height
+        );
+        assert!(card_right <= work.x + work.width - 8);
+        assert!(card_left >= work.x + 8);
+    }
+
+    #[test]
+    fn place_tray_menu_top_left_right_taskbar_and_overflow_flyout() {
+        // Top taskbar: work starts at y=48
+        let work_top = r(0, 48, 1920, 1032);
+        let p_top = place_tray_menu(1700, 20, None, work_top, 292, 276, 12, 8);
+        assert_eq!(p_top.direction, "down");
+        assert!(p_top.y + 12 >= work_top.y + 8);
+
+        // Left taskbar: work starts at x=64
+        let work_left = r(64, 0, 1856, 1080);
+        let p_left = place_tray_menu(30, 960, None, work_left, 292, 276, 12, 8);
+        assert_eq!(p_left.direction, "right");
+        assert!(p_left.x + 12 >= work_left.x + 8);
+
+        // Right taskbar: work ends at x=1856
+        let work_right = r(0, 0, 1856, 1080);
+        let p_right = place_tray_menu(1880, 960, None, work_right, 292, 276, 12, 8);
+        assert_eq!(p_right.direction, "left");
+        assert!(p_right.x + 292 - 12 <= work_right.width - 8);
+
+        // Windows 11 overflow flyout inside work area: icon at (1680, 920, 32x32)
+        let work_std = r(0, 0, 1920, 1032);
+        let icon = r(1680, 920, 32, 32);
+        let p_fly = place_tray_menu(1696, 936, Some(icon), work_std, 292, 276, 12, 8);
+        assert_eq!(p_fly.direction, "up");
+        let card_bottom = p_fly.y + 276 - 12;
+        assert!(
+            card_bottom <= icon.y - 8,
+            "card_bottom {card_bottom} must not cover overflow icon at y={}",
+            icon.y
+        );
     }
 }

@@ -7,8 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use tauri::menu::MenuItem;
-use tauri::Wry;
+use std::time::Instant;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImagePayload {
@@ -61,7 +60,8 @@ pub struct SessionState {
     pub config_dir: PathBuf,
     pub history_path: PathBuf,
     pub hotkey_handle: Option<Arc<HotkeyHandle>>,
-    pub tray_capture_item: Option<MenuItem<Wry>>,
+    pub tray_menu_seq: u64,
+    pub tray_menu_opened_at: Option<Instant>,
 }
 
 impl SessionState {
@@ -89,7 +89,8 @@ impl SessionState {
             config_dir,
             history_path,
             hotkey_handle: None,
-            tray_capture_item: None,
+            tray_menu_seq: 0,
+            tray_menu_opened_at: None,
         }
     }
 }

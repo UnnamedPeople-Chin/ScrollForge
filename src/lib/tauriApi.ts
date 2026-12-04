@@ -14,6 +14,8 @@ import type {
   SelectionPayload,
   SelectorBackdropPayload,
   SessionFramesMeta,
+  TrayAction,
+  TrayMenuStatePayload,
   UpdateInfo,
 } from "../types/studio";
 
@@ -379,14 +381,40 @@ export async function clearRecentCaptures(): Promise<void> {
 
 export async function getAppVersion(): Promise<string> {
   if (!isTauriRuntime()) {
-    return "0.5.0";
+    return "0.5.1";
   }
   try {
     const { getVersion } = await import("@tauri-apps/api/app");
     return await getVersion();
   } catch {
-    return "0.5.0";
+    return "0.5.1";
   }
+}
+
+export async function getTrayMenuState(): Promise<TrayMenuStatePayload> {
+  if (!isTauriRuntime()) {
+    const saved =
+      typeof localStorage !== "undefined" ? localStorage.getItem("scrollforge_theme") : null;
+    return {
+      seq: 1,
+      direction: "up",
+      theme: saved === "light" ? "light" : "dark",
+      capture_hotkey: "F9",
+      capture_hotkey_alt: "Ctrl+Alt+S",
+      version: "0.5.1",
+    };
+  }
+  return tauriInvoke<TrayMenuStatePayload>("get_tray_menu_state");
+}
+
+export async function closeTrayMenu(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>("close_tray_menu");
+}
+
+export async function runTrayAction(action: TrayAction): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>("run_tray_action", { action });
 }
 
 export async function openReleasesPage(): Promise<void> {

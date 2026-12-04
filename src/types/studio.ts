@@ -31,6 +31,23 @@ export interface AiSlicesResult {
   copy_mode: AiSlicesCopyMode;
 }
 
+export type TrayMenuDirection = "up" | "down" | "left" | "right";
+export type TrayAction =
+  | "capture"
+  | "open_studio"
+  | "open_settings"
+  | "open_export_folder"
+  | "quit";
+
+export interface TrayMenuStatePayload {
+  seq: number;
+  direction: TrayMenuDirection;
+  theme: ThemeMode;
+  capture_hotkey: string;
+  capture_hotkey_alt: string;
+  version: string;
+}
+
 export interface SeamGap {
   frame_index: number;
   y_position: number;

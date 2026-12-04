@@ -7,10 +7,11 @@ pub mod settings;
 pub mod state;
 pub mod stitcher;
 
+use capture::{get_scale_for_point, LogicalRect};
 use settings::{format_hotkey_hint, load_settings, parse_hotkey_spec};
 use state::{AppState, SessionState};
 use std::sync::{Arc, Mutex};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use std::time::Duration;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WindowEvent};
 
@@ -38,47 +39,47 @@ pub fn run() {
                 loaded.clone(),
             ))));
 
-            let capture_item = MenuItem::with_id(
-                app,
-                "capture",
-                format!("Capture Area / Scroll ({hotkey_hint})"),
-                true,
-                None::<&str>,
-            )?;
-            let open_item = MenuItem::with_id(app, "open_studio", "Open Studio", true, None::<&str>)?;
-            let sep = PredefinedMenuItem::separator(app)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit ScrollForge", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&capture_item, &open_item, &sep, &quit_item])?;
-
             let mut tray_builder = TrayIconBuilder::with_id("scrollforge-tray")
-                .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .tooltip(format!("ScrollForge (Left-click or {hotkey_hint} to capture)"))
-                .on_menu_event(|app, event| match event.id().as_ref() {
-                    "capture" => {
-                        let handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = commands::trigger_region_selection(handle).await;
-                        });
-                    }
-                    "open_studio" => commands::show_main_window(app),
-                    "quit" => {
-                        commands::close_overlay_windows(app);
-                        app.exit(0);
-                    }
-                    _ => {}
-                })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
+                        button,
                         button_state: MouseButtonState::Up,
+                        position,
+                        rect,
                         ..
                     } = event
                     {
                         let handle = tray.app_handle().clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = commands::trigger_region_selection(handle).await;
-                        });
+                        match button {
+                            MouseButton::Left => {
+                                commands::hide_tray_menu_immediate(&handle);
+                                tauri::async_runtime::spawn(async move {
+                                    let _ = commands::trigger_region_selection(handle).await;
+                                });
+                            }
+                            MouseButton::Right => {
+                                let click_x = position.x.round() as i32;
+                                let click_y = position.y.round() as i32;
+                                let scale = get_scale_for_point(click_x, click_y);
+                                let rx = rect.position.to_physical::<i32>(scale);
+                                let rs = rect.size.to_physical::<u32>(scale);
+                                let (anchor_x, anchor_y, icon_rect) = if rs.width > 0 && rs.height > 0 {
+                                    let r = LogicalRect {
+                                        x: rx.x,
+                                        y: rx.y,
+                                        width: rs.width as i32,
+                                        height: rs.height as i32,
+                                    };
+                                    (r.x + r.width / 2, r.y + r.height / 2, Some(r))
+                                } else {
+                                    (click_x, click_y, None)
+                                };
+                                commands::toggle_tray_menu_at(&handle, anchor_x, anchor_y, icon_rect);
+                            }
+                            _ => {}
+                        }
                     }
                 });
 
@@ -86,6 +87,8 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
             tray_builder.build(app)?;
+
+            let _ = commands::ensure_tray_menu_window(app.handle());
 
             let primary_hk = parse_hotkey_spec(&loaded.capture_hotkey).ok();
             let secondary_hk = if loaded.capture_hotkey_alt.trim().is_empty() {
@@ -124,7 +127,6 @@ pub fn run() {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.hotkey_handle = Some(Arc::new(hotkey_handle));
-                guard.tray_capture_item = Some(capture_item);
             }
 
             Ok(())
@@ -135,6 +137,29 @@ pub fn run() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                }
+            } else if label == "tray-menu" {
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    WindowEvent::Focused(false) => {
+                        let should_hide = {
+                            let state = window.app_handle().state::<AppState>();
+                            let guard = state
+                                .0
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            guard
+                                .tray_menu_opened_at
+                                .is_none_or(|t| t.elapsed() >= Duration::from_millis(200))
+                        };
+                        if should_hide {
+                            commands::hide_tray_menu_animated(window.app_handle());
+                        }
+                    }
+                    _ => {}
                 }
             } else if label.starts_with("pin-") {
                 if let WindowEvent::Destroyed = event {
@@ -176,6 +201,9 @@ pub fn run() {
             commands::get_recent_captures,
             commands::remove_recent_capture,
             commands::clear_recent_captures,
+            commands::get_tray_menu_state,
+            commands::close_tray_menu,
+            commands::run_tray_action,
             commands::open_releases_page,
         ])
         .run(tauri::generate_context!())

@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { ToastStack } from "../components/Toast";
+import { TrayMenuView } from "../components/TrayMenuView";
 
 describe("ScrollForge Studio App", () => {
   it("renders empty state with disabled editor/export buttons and toggles theme", () => {
@@ -247,5 +248,36 @@ describe("ScrollForge Studio App", () => {
     fireEvent.click(copyBtn);
     expect(onCopyPath).toHaveBeenCalledTimes(1);
     expect(onDismiss).toHaveBeenCalledWith("t1");
+  });
+
+  it("renders TrayMenuView with all actions, keyboard navigation, and theme toggle", async () => {
+    render(<TrayMenuView />);
+
+    const menu = screen.getByRole("menu", { name: "ScrollForge tray menu" });
+    expect(menu).toBeInTheDocument();
+    const captureItem = screen.getByRole("menuitem", { name: /Capture Area \/ Scroll/i });
+    const studioItem = screen.getByRole("menuitem", { name: /Open Studio/i });
+    const folderItem = screen.getByRole("menuitem", { name: /Open export folder/i });
+    const settingsItem = screen.getByRole("menuitem", { name: /Settings/i });
+    const quitItem = screen.getByRole("menuitem", { name: /Quit ScrollForge/i });
+    expect(captureItem).toBeInTheDocument();
+    expect(studioItem).toBeInTheDocument();
+    expect(folderItem).toBeInTheDocument();
+    expect(settingsItem).toBeInTheDocument();
+    expect(quitItem).toBeInTheDocument();
+
+    captureItem.focus();
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(studioItem);
+    fireEvent.keyDown(menu, { key: "End" });
+    expect(document.activeElement).toBe(quitItem);
+
+    const prevTheme = document.documentElement.dataset.theme;
+    const themeBtn = screen.getByRole("button", { name: /Switch to (light|dark) theme/i });
+    fireEvent.click(themeBtn);
+    expect(document.documentElement.dataset.theme).not.toBe(prevTheme);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.querySelector(".tray-card")).toHaveAttribute("data-state", "closed");
   });
 });
