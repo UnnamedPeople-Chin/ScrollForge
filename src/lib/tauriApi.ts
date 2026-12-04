@@ -1,10 +1,15 @@
 import type {
+  AiSlicesCopyMode,
+  AiSlicesResult,
   AppSettings,
   CaptureCompletedPayload,
   CaptureProgressPayload,
   ImagePayload,
   OcrExtractResult,
   PdfMode,
+  QuickCopyMode,
+  QuickExportFormat,
+  QuickExportResult,
   RecentCaptureEntry,
   SelectionPayload,
   SelectorBackdropPayload,
@@ -277,6 +282,38 @@ export async function copyCompositeImage(pngBase64: string): Promise<void> {
   await tauriInvoke<void>("copy_composite_image", { pngBase64 });
 }
 
+export async function quickExportAndCopy(
+  pngBase64: string,
+  filename: string,
+  format: QuickExportFormat,
+  copyMode: QuickCopyMode,
+): Promise<QuickExportResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("Quick file export requires the ScrollForge desktop app.");
+  }
+  return tauriInvoke<QuickExportResult>("quick_export_and_copy", {
+    pngBase64,
+    filename,
+    format,
+    copyMode,
+  });
+}
+
+export async function exportAiSlicesAndCopy(
+  pngBase64: string,
+  filename: string,
+  copyMode: AiSlicesCopyMode,
+): Promise<AiSlicesResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("Quick file export requires the ScrollForge desktop app.");
+  }
+  return tauriInvoke<AiSlicesResult>("export_ai_slices_and_copy", {
+    pngBase64,
+    filename,
+    copyMode,
+  });
+}
+
 export async function exportCompositePdfDialog(
   pngBase64: string,
   defaultName: string,
@@ -342,13 +379,13 @@ export async function clearRecentCaptures(): Promise<void> {
 
 export async function getAppVersion(): Promise<string> {
   if (!isTauriRuntime()) {
-    return "0.4.0";
+    return "0.5.0";
   }
   try {
     const { getVersion } = await import("@tauri-apps/api/app");
     return await getVersion();
   } catch {
-    return "0.4.0";
+    return "0.5.0";
   }
 }
 

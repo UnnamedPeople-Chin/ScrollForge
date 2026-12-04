@@ -21,9 +21,10 @@ use crate::capture::{
     CaptureRegion, LogicalRect, VirtualBounds,
 };
 use crate::exporter::{
-    copy_png_to_clipboard, copy_text_to_clipboard as clipboard_set_text, decode_png_to_rgba,
-    encode_rgba_as_png, export_pdf_from_png, read_png_from_clipboard, save_all_session,
-    save_png_bytes_as,
+    copy_files_to_clipboard, copy_png_to_clipboard, copy_text_to_clipboard as clipboard_set_text,
+    decode_png_to_rgba, encode_rgba_as_png, export_ai_slices_from_png, export_pdf_from_png,
+    read_png_from_clipboard, sanitize_filename_stem, save_all_session, save_png_bytes_as,
+    unique_dir_in_dir, unique_path_in_dir, AI_SLICE_MAX_HEIGHT, AI_SLICE_OVERLAP,
 };
 use crate::history::{
     cache_capture_png, clear_recent, generate_thumbnail_jpeg_b64, load_history, record_recent,
@@ -77,6 +78,21 @@ pub struct CaptureProgressPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureFailedPayload {
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickExportResult {
+    pub path: String,
+    pub filename: String,
+    pub copy_mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiSlicesResult {
+    pub dir: String,
+    pub paths: Vec<String>,
+    pub count: usize,
+    pub copy_mode: String,
 }
 
 fn lock_state(state: &AppState) -> MutexGuard<'_, SessionState> {
@@ -1368,10 +1384,12 @@ pub fn resolve_export_dir(
     pictures.unwrap_or(fallback).join("ScrollForge")
 }
 
-#[tauri::command]
-pub fn get_default_export_dir(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+fn resolve_default_export_dir_for_app(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+) -> Result<PathBuf, String> {
     let setting_dir = {
-        let guard = lock_state(&state);
+        let guard = lock_state(state);
         guard.settings.default_export_dir.clone()
     };
     let pictures = app.path().picture_dir().ok();
@@ -1382,7 +1400,137 @@ pub fn get_default_export_dir(app: AppHandle, state: State<'_, AppState>) -> Res
     let dir = resolve_export_dir(setting_dir.as_deref(), pictures, fallback);
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create default export folder: {e}"))?;
+    Ok(dir)
+}
+
+#[tauri::command]
+pub fn get_default_export_dir(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let dir = resolve_default_export_dir_for_app(&app, &state)?;
     Ok(dir.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn quick_export_and_copy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    png_base64: String,
+    filename: String,
+    format: String,
+    copy_mode: String,
+) -> Result<QuickExportResult, String> {
+    let ext = match format.as_str() {
+        "png" => "png",
+        "pdf_paginated" | "pdf_continuous" => "pdf",
+        other => return Err(format!("Unsupported quick export format: {other}")),
+    };
+    if copy_mode != "path" && copy_mode != "file" {
+        return Err(format!("Unsupported copy mode: {copy_mode}"));
+    }
+
+    let png_bytes = decode_b64_png(&png_base64)?;
+    let dir = resolve_default_export_dir_for_app(&app, &state)?;
+    let target_path = unique_path_in_dir(&dir, &filename, ext);
+
+    let format_clone = format.clone();
+    let copy_mode_clone = copy_mode.clone();
+    let target_clone = target_path.clone();
+
+    let (saved_path, rgba_for_history) = tauri::async_runtime::spawn_blocking(move || {
+        let saved = match format_clone.as_str() {
+            "png" => save_png_bytes_as(&png_bytes, &target_clone)?,
+            "pdf_paginated" => export_pdf_from_png(&png_bytes, &target_clone, "paginated")?,
+            "pdf_continuous" => export_pdf_from_png(&png_bytes, &target_clone, "continuous")?,
+            other => return Err(format!("Unsupported quick export format: {other}")),
+        };
+
+        if copy_mode_clone == "file" {
+            copy_files_to_clipboard(std::slice::from_ref(&saved))?;
+        } else {
+            let path_str = saved.to_string_lossy();
+            clipboard_set_text(&path_str)?;
+        }
+
+        let rgba = if format_clone == "png" {
+            decode_png_to_rgba(&png_bytes).ok()
+        } else {
+            None
+        };
+        Ok::<(PathBuf, Option<RgbaImage>), String>((saved, rgba))
+    })
+    .await
+    .map_err(|e| format!("Quick export worker failed: {e}"))??;
+
+    let out_name = saved_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("ScrollForge_export")
+        .to_string();
+
+    if let Some(rgba) = rgba_for_history {
+        try_record_history(&app, &rgba, &saved_path, out_name.clone(), 1, "saved", false);
+    }
+
+    Ok(QuickExportResult {
+        path: saved_path.to_string_lossy().into_owned(),
+        filename: out_name,
+        copy_mode,
+    })
+}
+
+#[tauri::command]
+pub async fn export_ai_slices_and_copy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    png_base64: String,
+    filename: String,
+    copy_mode: String,
+) -> Result<AiSlicesResult, String> {
+    if copy_mode != "paths" && copy_mode != "files" {
+        return Err(format!("Unsupported slice copy mode: {copy_mode}"));
+    }
+
+    let png_bytes = decode_b64_png(&png_base64)?;
+    let dir = resolve_default_export_dir_for_app(&app, &state)?;
+    let stem = sanitize_filename_stem(&filename);
+    let slice_dir = unique_dir_in_dir(&dir, &format!("{stem}_slices"));
+
+    let slice_dir_clone = slice_dir.clone();
+    let copy_mode_clone = copy_mode.clone();
+
+    let saved_paths = tauri::async_runtime::spawn_blocking(move || {
+        let paths = export_ai_slices_from_png(
+            &png_bytes,
+            &slice_dir_clone,
+            AI_SLICE_MAX_HEIGHT,
+            AI_SLICE_OVERLAP,
+        )?;
+        if copy_mode_clone == "files" {
+            copy_files_to_clipboard(&paths)?;
+        } else {
+            let joined = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("\n");
+            clipboard_set_text(&joined)?;
+        }
+        Ok::<Vec<PathBuf>, String>(paths)
+    })
+    .await
+    .map_err(|e| format!("AI slice worker failed: {e}"))??;
+
+    let path_strings: Vec<String> = saved_paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let count = path_strings.len();
+
+    Ok(AiSlicesResult {
+        dir: slice_dir.to_string_lossy().into_owned(),
+        paths: path_strings,
+        count,
+        copy_mode,
+    })
 }
 
 #[tauri::command]

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../lib/icons";
+import { useAnimatedMount } from "../lib/motion";
 import type { RecentCaptureEntry, ThemeMode } from "../types/studio";
 
 interface HeaderBarProps {
@@ -34,6 +35,7 @@ export function HeaderBar({
   onCapture,
 }: HeaderBarProps) {
   const [recentOpen, setRecentOpen] = useState(false);
+  const recentMount = useAnimatedMount(recentOpen, 140);
   const recentWrapRef = useRef<HTMLDivElement>(null);
   const recentTriggerRef = useRef<HTMLButtonElement>(null);
 
@@ -96,9 +98,10 @@ export function HeaderBar({
           <span>Recent</span>
         </button>
 
-        {recentOpen && (
+        {recentMount.mounted && (
           <div
             className="dock-menu align-right recent-popover"
+            data-state={recentMount.state}
             role="menu"
             aria-label="Recent captures"
           >

@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { Icon } from "../lib/icons";
 import type { RecentCaptureEntry } from "../types/studio";
 
@@ -96,8 +97,12 @@ export function EmptyState({
           </div>
 
           <div className="recent-grid">
-            {visibleRecent.map((item) => (
-              <div key={item.id} className="recent-card">
+            {visibleRecent.map((item, idx) => (
+              <div
+                key={item.id}
+                className="recent-card"
+                style={{ "--stagger-i": idx } as CSSProperties}
+              >
                 <button
                   type="button"
                   className="recent-card-open"

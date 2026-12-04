@@ -4,7 +4,7 @@
   <p><strong>Windows scrolling screenshot capture, Rust auto-stitching, and non-destructive annotation studio.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-0.4.0-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.4.0" />
+    <img src="https://img.shields.io/badge/version-0.5.0-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.5.0" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square&labelColor=18181b" alt="Windows 10 and 11" />
     <img src="https://img.shields.io/badge/framework-Tauri%20v2-ffc131?style=flat-square&logo=tauri&logoColor=white&labelColor=18181b" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/backend-Rust%202021-ea580c?style=flat-square&logo=rust&logoColor=white&labelColor=18181b" alt="Rust" />
@@ -84,10 +84,10 @@ ScrollForge runs quietly in the Windows system tray as a native desktop app buil
 - **Settings, custom hotkeys & auto-updater:** Configures default export folder, auto-scroll speed, stitch sensitivity, Windows startup launch, rebindable global capture hotkeys, dark/light theme (`Ctrl+,`), and signed in-app updates from GitHub Releases (`tauri-plugin-updater`).
 
 ### Export & Local Workflow
-- **Multi-format & Pin to Screen:** Exports stitched composites to `PNG`, `JPG`, `WebP`, or `BMP`, copies directly to the Windows clipboard (`Ctrl+C`), or opens a floating always-on-top **Pin to Screen** reference window (`Ctrl+Shift+P`) with opacity cycling.
+- **Multi-format, AI-ready Copy & Pin to Screen:** Exports stitched composites to `PNG`, `JPG`, `WebP`, or `BMP`, copies directly to the Windows clipboard (`Ctrl+C`), quick-copies saved `PNG` or `Paginated A4 PDF` paths (`Ctrl+Shift+C`), copies lossless files via Windows `CF_HDROP`, auto-splits tall captures into overlapping `1600 px` HD PNG slices (paths or attachable files) for AI chats, or opens a floating always-on-top **Pin to Screen** reference window (`Ctrl+Shift+P`).
 - **Batch export (`Save All`):** Saves the final stitched image alongside every numbered raw frame from the capture session in one step.
 - **Pure-Rust PDF writer:** Generates **Continuous** PDFs (automatically splitting tall documents past the 14,400 pt PDF page ceiling without downscaling) or **Paginated A4** documents (`Ctrl+E`).
-- **Organized default directory:** Defaults exports to `Pictures\ScrollForge` and attaches a **Show in folder** action button inside export toast notifications.
+- **Organized default directory & fluent studio motion:** Defaults exports to `Pictures\ScrollForge`, attaches **Copy path** and **Show in folder** actions inside export toasts, and uses reduced-motion-aware sliding indicators, icon cross-fades, and enter/exit transitions across menus, modals, seams, and toasts.
 
 ## System Architecture & Tech Stack
 
@@ -165,8 +165,8 @@ npm run tauri build
 
 Built installers are output under:
 - `src-tauri/target/release/scrollforge.exe`
-- `src-tauri/target/release/bundle/nsis/ScrollForge_0.4.0_x64-setup.exe`
-- `src-tauri/target/release/bundle/msi/ScrollForge_0.4.0_x64_en-US.msi`
+- `src-tauri/target/release/bundle/nsis/ScrollForge_0.5.0_x64-setup.exe`
+- `src-tauri/target/release/bundle/msi/ScrollForge_0.5.0_x64_en-US.msi`
 
 ### Verification Commands
 
@@ -192,7 +192,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 | `Ctrl+Shift+T` | Extract all text (Windows OCR) |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save composite image / Save All (stitched + raw frames) |
-| `Ctrl+C` / `Ctrl+E` | Copy image to clipboard / Export continuous PDF |
+| `Ctrl+C` / `Ctrl+Shift+C` / `Ctrl+E` | Copy image / Quick-save & copy PNG path / Export continuous PDF |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / Zoom out / Fit to viewport |
 
 ## Team & Credits

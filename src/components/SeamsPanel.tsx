@@ -1,7 +1,9 @@
 import { Icon } from "../lib/icons";
+import { useAnimatedMount } from "../lib/motion";
 import type { SeamGap, SessionFramesMeta } from "../types/studio";
 
 interface SeamsPanelProps {
+  open: boolean;
   seamYs: number[];
   gaps: SeamGap[];
   meta: SessionFramesMeta;
@@ -14,6 +16,7 @@ interface SeamsPanelProps {
 }
 
 export function SeamsPanel({
+  open,
   seamYs,
   gaps,
   meta,
@@ -24,6 +27,8 @@ export function SeamsPanel({
   onResetAll,
   onClose,
 }: SeamsPanelProps) {
+  const panelMount = useAnimatedMount(open, 150);
+  if (!panelMount.mounted) return null;
   const gapSet = new Set(gaps.map((g) => g.y_position));
   const hasSessionFrames = meta.total_frames > 0;
   const activeFrames = Math.max(0, meta.total_frames - meta.dropped_indices.length);
@@ -33,7 +38,12 @@ export function SeamsPanel({
     Object.values(meta.overlap_nudges).some((val) => val !== 0);
 
   return (
-    <aside className="seams-panel" role="region" aria-label="Seam review and frame adjustments">
+    <aside
+      className="seams-panel"
+      data-state={panelMount.state}
+      role="region"
+      aria-label="Seam review and frame adjustments"
+    >
       <div className="seams-head">
         <div className="flex items-center gap-1.5">
           <Icon name="seams" size={14} />

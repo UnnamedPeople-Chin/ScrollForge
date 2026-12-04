@@ -14,6 +14,22 @@ export type ToolId =
 
 export type ShapeKind = "Rectangle" | "Ellipse" | "Arrow" | "Line";
 export type PdfMode = "continuous" | "paginated";
+export type QuickExportFormat = "png" | "pdf_paginated" | "pdf_continuous";
+export type QuickCopyMode = "path" | "file";
+export type AiSlicesCopyMode = "paths" | "files";
+
+export interface QuickExportResult {
+  path: string;
+  filename: string;
+  copy_mode: QuickCopyMode;
+}
+
+export interface AiSlicesResult {
+  dir: string;
+  paths: string[];
+  count: number;
+  copy_mode: AiSlicesCopyMode;
+}
 
 export interface SeamGap {
   frame_index: number;

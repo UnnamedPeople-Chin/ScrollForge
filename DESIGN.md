@@ -1,6 +1,6 @@
 # ScrollForge Design System
 
-Dial: ENERGY 2 / RHYTHM 2 / MOTION 1
+Dial: ENERGY 2 / RHYTHM 2 / MOTION 2
 
 ## Color Tokens (Lime / Moss / Carbon)
 
@@ -37,3 +37,9 @@ Reference palette stops:
 ## Layout & Concentric Radii
 - Compact 52px studio header, 56px segmented floating dock (`12px` group radius / `8px` button radius), 40px contextual options bar, full-bleed stage (`80%+` viewport), and 28px precision status footer.
 - Only floating dropdown menus and the capture HUD carry elevation shadow; all dock controls sit flat with crisp `1px` structural borders.
+
+## Motion System (MOTION 2)
+- Curves: `--ease-out: cubic-bezier(0.2, 0, 0, 1)` for exits and micro-feedback; `--ease-spring: cubic-bezier(0.22, 1, 0.36, 1)` for sliding indicators, menus, modals, and panels.
+- Durations follow surface size: `150ms` button press (`scale: 0.96`) and exits, `220ms` dropdown menus (anchored to trigger origin), `240ms` toasts and segmented pills, `280ms` dock sliding active tool indicator, `300ms` modals, icon cross-fades, and seams panel slide-in.
+- Theme swaps suppress transitions synchronously (`offsetHeight` flush + nested double `requestAnimationFrame`) so Dark/Light changes never smear colors.
+- Reduced motion disables spatial travel, blur, hover lifts, and sliding indicator travel while preserving short opacity cross-fades and tactile press feedback.

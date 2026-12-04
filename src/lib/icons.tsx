@@ -36,6 +36,9 @@ export type IconName =
   | "download"
   | "folder"
   | "check"
+  | "file"
+  | "path"
+  | "slices"
   | "Rectangle"
   | "Ellipse"
   | "Arrow"
@@ -77,6 +80,9 @@ const PATHS: Record<IconName, string> = {
   download: "M12 3v12M7 11l5 5 5-5M5 21h14",
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   check: "m5 12 5 5L20 7",
+  file: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5",
+  path: "M4 17l6-5-6-5M12 19h8",
+  slices: "M4 4h16v4H4zM4 10h16v4H4zM4 16h16v4H4z",
   Rectangle: "M4 6h16v12H4z",
   Ellipse: "M12 5c4.7 0 8 3 8 7s-3.3 7-8 7-8-3-8-7 3.3-7 8-7z",
   Arrow: "M5 19L19 5M9 5h10v10",
@@ -104,5 +110,18 @@ export function Icon({ name, size = 16, ...rest }: IconProps) {
     >
       <path d={PATHS[name]} />
     </svg>
+  );
+}
+
+export function CopyMorphIcon({ copied, size = 16 }: { copied: boolean; size?: number }) {
+  return (
+    <span className="icon-morph" aria-hidden="true">
+      <span className={`icon-morph-layer ${copied ? "is-hidden" : "is-shown"}`}>
+        <Icon name="copy" size={size} />
+      </span>
+      <span className={`icon-morph-layer ${copied ? "is-shown" : "is-hidden"}`}>
+        <Icon name="check" size={size} />
+      </span>
+    </span>
   );
 }

@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { Icon } from "../lib/icons";
+import { useEffect, useRef, useState } from "react";
+import { CopyMorphIcon, Icon } from "../lib/icons";
+import { useSlidingIndicator } from "../lib/motion";
 import {
   cancelCapture,
   copyCompositeImage,
@@ -142,6 +143,7 @@ export function RegionBorderView() {
 }
 
 export function CaptureHudView() {
+  const dirSegRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<CaptureProgressPayload>({
     frames: 1,
     width: 0,
@@ -150,6 +152,7 @@ export function CaptureHudView() {
     scroll_up: false,
     reached_bottom: false,
   });
+  const dirPill = useSlidingIndicator(dirSegRef, status.scroll_up ? "up" : "down", true);
 
   useEffect(() => {
     void getCaptureStatus().then(setStatus).catch(() => {});
@@ -204,10 +207,24 @@ export function CaptureHudView() {
         <span>Auto Scroll: {status.auto_scroll ? "ON" : "OFF"}</span>
       </button>
 
-      <div className="shape-seg" role="radiogroup" aria-label="Auto scroll direction">
+      <div
+        ref={dirSegRef}
+        className="shape-seg"
+        data-pill-ready={dirPill.ready ? "true" : undefined}
+        role="radiogroup"
+        aria-label="Auto scroll direction"
+      >
+        {dirPill.ready && dirPill.style && (
+          <span
+            className={`sliding-pill ${dirPill.animated ? "is-animated" : ""}`}
+            style={dirPill.style}
+            aria-hidden="true"
+          />
+        )}
         <button
           type="button"
           role="radio"
+          data-pill-key="down"
           aria-checked={!status.scroll_up}
           aria-label="Scroll down"
           title="Auto scroll down"
@@ -220,6 +237,7 @@ export function CaptureHudView() {
         <button
           type="button"
           role="radio"
+          data-pill-key="up"
           aria-checked={Boolean(status.scroll_up)}
           aria-label="Scroll up"
           title="Auto scroll up"
@@ -360,7 +378,8 @@ export function PinnedWindowView() {
                 .catch(() => {});
             }}
           >
-            {copied ? "Copied" : "Copy"}
+            <CopyMorphIcon copied={copied} size={13} />
+            <span>{copied ? "Copied" : "Copy"}</span>
           </button>
         )}
         <button

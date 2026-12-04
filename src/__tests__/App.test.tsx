@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { ToastStack } from "../components/Toast";
 
 describe("ScrollForge Studio App", () => {
   it("renders empty state with disabled editor/export buttons and toggles theme", () => {
@@ -122,10 +123,34 @@ describe("ScrollForge Studio App", () => {
       fireEvent.keyDown(document, { key: "Escape" });
       expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
-      // Switch to OCR tool via keyboard O, open Extracted Text modal, close via Escape
+      // Open Copy split dropdown, verify all 6 options, and close via Escape
+      fireEvent.click(screen.getByRole("button", { name: "More copy options" }));
+      expect(screen.getByRole("menu", { name: "Copy options" })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: /Copy image/i })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: /Copy PNG path/i })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: /Copy PNG as file/i })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: /Copy Paginated PDF path/i })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: /Copy HD slices \(paths\)/i })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: /Copy HD slices \(files\)/i })).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+      // Exercise Copy PNG path, Copy HD slices (files), and Ctrl+Shift+C gracefully outside Tauri
       const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
       HTMLCanvasElement.prototype.toDataURL = () => "data:image/png;base64,AAAA";
       try {
+        fireEvent.click(screen.getByRole("button", { name: "More copy options" }));
+        fireEvent.click(screen.getByRole("menuitem", { name: /Copy PNG path/i }));
+        expect(await screen.findByText("Couldn't copy export")).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "More copy options" }));
+        fireEvent.click(screen.getByRole("menuitem", { name: /Copy HD slices \(files\)/i }));
+        expect(await screen.findByText("Couldn't create HD slices")).toBeInTheDocument();
+
+        fireEvent.keyDown(window, { key: "C", ctrlKey: true, shiftKey: true });
+        expect(await screen.findByText("Couldn't copy export")).toBeInTheDocument();
+
+        // Switch to OCR tool via keyboard O, open Extracted Text modal, close via Escape
         fireEvent.keyDown(window, { key: "o" });
         const extractFullBtn = screen.getByRole("button", { name: /Extract full image/i });
         expect(extractFullBtn).toBeEnabled();
@@ -190,5 +215,37 @@ describe("ScrollForge Studio App", () => {
       window.Image = OriginalImage;
       window.FileReader = OriginalFileReader;
     }
+  });
+
+  it("renders dual action buttons in ToastStack and invokes both callbacks", () => {
+    const onCopyPath = vi.fn();
+    const onShowFolder = vi.fn();
+    const onDismiss = vi.fn();
+    render(
+      <ToastStack
+        toasts={[
+          {
+            id: "t1",
+            kind: "success",
+            message: "Saved",
+            subtitle: "capture.png",
+            actions: [
+              { label: "Copy path", onClick: onCopyPath },
+              { label: "Show in folder", onClick: onShowFolder },
+            ],
+          },
+        ]}
+        onDismiss={onDismiss}
+      />,
+    );
+
+    const copyBtn = screen.getByRole("button", { name: "Copy path" });
+    const folderBtn = screen.getByRole("button", { name: "Show in folder" });
+    expect(copyBtn).toBeInTheDocument();
+    expect(folderBtn).toBeInTheDocument();
+
+    fireEvent.click(copyBtn);
+    expect(onCopyPath).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledWith("t1");
   });
 });

@@ -20,6 +20,7 @@ import type {
 
 interface CanvasStageProps {
   doc: DocumentState;
+  docKey?: number;
   baseImage: HTMLImageElement;
   tool: ToolId;
   color: string;
@@ -68,6 +69,7 @@ function offsetAnnotation(ann: AnnotationItem, dx: number, dy: number): Annotati
 
 export function CanvasStage({
   doc,
+  docKey = 0,
   baseImage,
   tool,
   color,
@@ -722,6 +724,7 @@ export function CanvasStage({
   return (
     <div ref={stageRef} className="stage-area">
       <div
+        key={docKey}
         className="canvas-frame relative m-auto flex-none"
         style={{ width: displayW, height: displayH }}
       >

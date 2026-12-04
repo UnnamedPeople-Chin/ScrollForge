@@ -1,10 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import { Icon, type IconName } from "../lib/icons";
-import type { PdfMode, ShapeKind, ToolId } from "../types/studio";
+import { CopyMorphIcon, Icon, type IconName } from "../lib/icons";
+import { useAnimatedMount, useSlidingIndicator } from "../lib/motion";
+import type {
+  AiSlicesCopyMode,
+  PdfMode,
+  QuickCopyMode,
+  QuickExportFormat,
+  ShapeKind,
+  ToolId,
+} from "../types/studio";
 
 interface ToolDockProps {
   hasDoc: boolean;
   exporting?: boolean;
+  justCopied?: boolean;
   activeTool: ToolId;
   activeShape: ShapeKind;
   canUndo: boolean;
@@ -19,6 +28,8 @@ interface ToolDockProps {
   onSave: () => void;
   onSaveAll: () => void;
   onCopy: () => void;
+  onQuickCopy: (format: QuickExportFormat, mode: QuickCopyMode) => void;
+  onCopyAiSlices: (mode: AiSlicesCopyMode) => void;
   onPin: () => void;
   onExportPdf: (mode: PdfMode) => void;
 }
@@ -67,6 +78,7 @@ function handleMenuKeyDown(
 export function ToolDock({
   hasDoc,
   exporting = false,
+  justCopied = false,
   activeTool,
   activeShape,
   canUndo,
@@ -81,15 +93,25 @@ export function ToolDock({
   onSave,
   onSaveAll,
   onCopy,
+  onQuickCopy,
+  onCopyAiSlices,
   onPin,
   onExportPdf,
 }: ToolDockProps) {
-  const [openMenu, setOpenMenu] = useState<"shapes" | "pdf" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"shapes" | "copy" | "pdf" | null>(null);
   const dockRef = useRef<HTMLDivElement>(null);
+  const toolsRef = useRef<HTMLDivElement>(null);
   const shapesTriggerRef = useRef<HTMLButtonElement>(null);
+  const copyTriggerRef = useRef<HTMLButtonElement>(null);
   const pdfTriggerRef = useRef<HTMLButtonElement>(null);
   const shapesMenuRef = useRef<HTMLDivElement>(null);
+  const copyMenuRef = useRef<HTMLDivElement>(null);
   const pdfMenuRef = useRef<HTMLDivElement>(null);
+
+  const toolPill = useSlidingIndicator(toolsRef, hasDoc ? activeTool : null, hasDoc);
+  const shapesMount = useAnimatedMount(openMenu === "shapes" && hasDoc, 140);
+  const copyMount = useAnimatedMount(openMenu === "copy" && hasDoc, 140);
+  const pdfMount = useAnimatedMount(openMenu === "pdf" && hasDoc, 140);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -101,6 +123,7 @@ export function ToolDock({
       if (e.key === "Escape") {
         setOpenMenu((prev) => {
           if (prev === "shapes") shapesTriggerRef.current?.focus();
+          else if (prev === "copy") copyTriggerRef.current?.focus();
           else if (prev === "pdf") pdfTriggerRef.current?.focus();
           return null;
         });
@@ -115,15 +138,23 @@ export function ToolDock({
   }, []);
 
   useEffect(() => {
-    const menuEl = openMenu === "shapes" ? shapesMenuRef.current : openMenu === "pdf" ? pdfMenuRef.current : null;
+    const menuEl =
+      openMenu === "shapes"
+        ? shapesMenuRef.current
+        : openMenu === "copy"
+          ? copyMenuRef.current
+          : openMenu === "pdf"
+            ? pdfMenuRef.current
+            : null;
     if (!menuEl) return;
     const first = menuEl.querySelector<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]');
     first?.focus();
   }, [openMenu]);
 
-  const closeAndReturnFocus = (which: "shapes" | "pdf") => {
+  const closeAndReturnFocus = (which: "shapes" | "copy" | "pdf") => {
     setOpenMenu(null);
     if (which === "shapes") shapesTriggerRef.current?.focus();
+    else if (which === "copy") copyTriggerRef.current?.focus();
     else pdfTriggerRef.current?.focus();
   };
 
@@ -132,6 +163,7 @@ export function ToolDock({
       <button
         type="button"
         disabled={!hasDoc}
+        data-pill-key={t.id}
         className={`dock-icon-btn ${hasDoc && activeTool === t.id ? "on" : ""}`}
         aria-label={t.label}
         aria-pressed={hasDoc && activeTool === t.id}
@@ -212,7 +244,20 @@ export function ToolDock({
           )}
         </div>
 
-        <div className="dock-tools" role="toolbar" aria-label="Annotation tools">
+        <div
+          ref={toolsRef}
+          className="dock-tools"
+          data-pill-ready={toolPill.ready ? "true" : undefined}
+          role="toolbar"
+          aria-label="Annotation tools"
+        >
+          {toolPill.ready && toolPill.style && (
+            <span
+              className={`sliding-pill ${toolPill.animated ? "is-animated" : ""}`}
+              style={toolPill.style}
+              aria-hidden="true"
+            />
+          )}
           {NAV_TOOLS.map(renderToolIcon)}
           <i className="dock-sep" aria-hidden="true" />
           {renderToolIcon({ id: "crop", label: "Crop", key: "C" })}
@@ -226,6 +271,7 @@ export function ToolDock({
                 ref={shapesTriggerRef}
                 type="button"
                 disabled={!hasDoc}
+                data-pill-key="shapes"
                 className={`dock-icon-btn with-chev ${hasDoc && activeTool === "shapes" ? "on" : ""}`}
                 aria-label="Shapes"
                 aria-pressed={hasDoc && activeTool === "shapes"}
@@ -237,7 +283,11 @@ export function ToolDock({
                 }}
               >
                 <Icon name="shapes" size={16} />
-                <Icon name="chev" size={11} />
+                <Icon
+                  name="chev"
+                  size={11}
+                  className={`chev-icon ${openMenu === "shapes" ? "open" : ""}`}
+                />
               </button>
               {openMenu !== "shapes" && (
                 <span className="tip" role="tooltip">
@@ -247,10 +297,11 @@ export function ToolDock({
               )}
             </span>
 
-            {openMenu === "shapes" && hasDoc && (
+            {shapesMount.mounted && (
               <div
                 ref={shapesMenuRef}
                 className="dock-menu"
+                data-state={shapesMount.state}
                 role="menu"
                 aria-label="Shape options"
                 onKeyDown={(e) => handleMenuKeyDown(e, () => closeAndReturnFocus("shapes"))}
@@ -305,24 +356,141 @@ export function ToolDock({
             </span>
           </span>
 
-          <span className="tip-wrap">
-            <button
-              type="button"
-              disabled={!hasDoc || exporting}
-              className="dock-icon-btn"
-              aria-label="Copy"
-              onClick={() => {
-                setOpenMenu(null);
-                onCopy();
-              }}
-            >
-              <Icon name="copy" size={16} />
-            </button>
-            <span className="tip" role="tooltip">
-              <span>Copy</span>
-              <span className="tip-kbd">Ctrl+C</span>
-            </span>
-          </span>
+          <div className="relative inline-flex">
+            <div className={`dock-split ${!hasDoc || exporting ? "is-disabled" : ""}`}>
+              <span className="tip-wrap" style={{ height: "100%" }}>
+                <button
+                  type="button"
+                  disabled={!hasDoc || exporting}
+                  className={`dock-split-main ${justCopied ? "is-copied" : ""}`}
+                  aria-label="Copy image"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onCopy();
+                  }}
+                >
+                  <CopyMorphIcon copied={justCopied} size={15} />
+                  <span className="dock-action-label">{justCopied ? "Copied" : "Copy"}</span>
+                </button>
+                {openMenu !== "copy" && (
+                  <span className="tip" role="tooltip">
+                    <span>Copy image</span>
+                    <span className="tip-kbd">Ctrl+C</span>
+                  </span>
+                )}
+              </span>
+              <i className="dock-split-sep" aria-hidden="true" />
+              <button
+                ref={copyTriggerRef}
+                type="button"
+                disabled={!hasDoc || exporting}
+                className={`dock-split-chev ${openMenu === "copy" ? "on" : ""}`}
+                aria-label="More copy options"
+                aria-expanded={openMenu === "copy"}
+                aria-haspopup="menu"
+                title="Copy path, file, or AI HD slices"
+                onClick={() => setOpenMenu((prev) => (prev === "copy" ? null : "copy"))}
+              >
+                <Icon
+                  name="chev"
+                  size={11}
+                  className={`chev-icon ${openMenu === "copy" ? "open" : ""}`}
+                />
+              </button>
+            </div>
+
+            {copyMount.mounted && (
+              <div
+                ref={copyMenuRef}
+                className="dock-menu align-right copy-menu"
+                data-state={copyMount.state}
+                role="menu"
+                aria-label="Copy options"
+                onKeyDown={(e) => handleMenuKeyDown(e, () => closeAndReturnFocus("copy"))}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dock-menu-item"
+                  onClick={() => {
+                    closeAndReturnFocus("copy");
+                    onCopy();
+                  }}
+                >
+                  <Icon name="copy" size={15} />
+                  <span>Copy image</span>
+                  <kbd className="kbd dock-menu-kbd" aria-hidden="true">
+                    Ctrl+C
+                  </kbd>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dock-menu-item"
+                  onClick={() => {
+                    closeAndReturnFocus("copy");
+                    onQuickCopy("png", "path");
+                  }}
+                >
+                  <Icon name="path" size={15} />
+                  <span>Copy PNG path</span>
+                  <kbd className="kbd dock-menu-kbd" aria-hidden="true">
+                    Ctrl+Shift+C
+                  </kbd>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dock-menu-item"
+                  onClick={() => {
+                    closeAndReturnFocus("copy");
+                    onQuickCopy("png", "file");
+                  }}
+                >
+                  <Icon name="file" size={15} />
+                  <span>Copy PNG as file</span>
+                </button>
+                <div className="recent-menu-sep" />
+                <div className="dock-menu-section">AI &amp; tall captures</div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dock-menu-item"
+                  onClick={() => {
+                    closeAndReturnFocus("copy");
+                    onQuickCopy("pdf_paginated", "path");
+                  }}
+                >
+                  <Icon name="pdf" size={15} />
+                  <span>Copy Paginated PDF path</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dock-menu-item"
+                  onClick={() => {
+                    closeAndReturnFocus("copy");
+                    onCopyAiSlices("paths");
+                  }}
+                >
+                  <Icon name="slices" size={15} />
+                  <span>Copy HD slices (paths)</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dock-menu-item"
+                  onClick={() => {
+                    closeAndReturnFocus("copy");
+                    onCopyAiSlices("files");
+                  }}
+                >
+                  <Icon name="slices" size={15} />
+                  <span>Copy HD slices (files)</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -365,12 +533,17 @@ export function ToolDock({
             >
               <Icon name="pdf" size={16} />
               <span className="dock-action-label">Export PDF</span>
-              <Icon name="chev" size={11} />
+              <Icon
+                name="chev"
+                size={11}
+                className={`chev-icon ${openMenu === "pdf" ? "open" : ""}`}
+              />
             </button>
-            {openMenu === "pdf" && hasDoc && (
+            {pdfMount.mounted && (
               <div
                 ref={pdfMenuRef}
                 className="dock-menu align-right"
+                data-state={pdfMount.state}
                 role="menu"
                 aria-label="PDF export mode"
                 onKeyDown={(e) => handleMenuKeyDown(e, () => closeAndReturnFocus("pdf"))}

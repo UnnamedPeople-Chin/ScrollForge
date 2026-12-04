@@ -163,6 +163,8 @@ pub fn run() {
             commands::save_all_frames,
             commands::copy_composite_image,
             commands::export_composite_pdf,
+            commands::quick_export_and_copy,
+            commands::export_ai_slices_and_copy,
             commands::get_default_export_dir,
             commands::reveal_in_folder,
             commands::pin_composite_image,

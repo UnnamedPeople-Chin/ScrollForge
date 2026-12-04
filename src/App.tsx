@@ -34,12 +34,14 @@ import {
   zoomStep,
 } from "./lib/documentModel";
 import { matchesHotkeyEvent } from "./lib/hotkeys";
+import { useAnimatedMount } from "./lib/motion";
 import {
   beginRegionSelection,
   checkAppUpdate,
   clearRecentCaptures,
   copyCompositeImage,
   copyTextToClipboard,
+  exportAiSlicesAndCopy,
   exportCompositePdfDialog,
   extractImageText,
   getAppVersion,
@@ -54,6 +56,7 @@ import {
   openReleasesPage,
   pasteClipboardImage,
   pinCompositeImage,
+  quickExportAndCopy,
   removeRecentCapture,
   restitchSession,
   revealInFolder,
@@ -64,6 +67,7 @@ import {
   type UpdateCheckHandle,
 } from "./lib/tauriApi";
 import type {
+  AiSlicesCopyMode,
   AnnotationItem,
   AppSettings,
   CaptureCompletedPayload,
@@ -71,6 +75,8 @@ import type {
   DocumentSnapshot,
   DocumentState,
   PdfMode,
+  QuickCopyMode,
+  QuickExportFormat,
   RecentCaptureEntry,
   SessionFramesMeta,
   ShapeKind,
@@ -171,9 +177,12 @@ function StudioApp() {
   const [pendingCrop, setPendingCrop] = useState<CropRect | null>(null);
   const [capturing, setCapturing] = useState<boolean>(false);
   const [exporting, setExporting] = useState<boolean>(false);
+  const [justCopied, setJustCopied] = useState<boolean>(false);
+  const [docKey, setDocKey] = useState<number>(0);
   const [spacePanning, setSpacePanning] = useState<boolean>(false);
   const [dragActive, setDragActive] = useState<boolean>(false);
   const [gapCount, setGapCount] = useState<number>(0);
+  const [lastGapCount, setLastGapCount] = useState<number>(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settingsSection, setSettingsSection] = useState<"general" | "updates">("general");
@@ -185,7 +194,7 @@ function StudioApp() {
   const [restitching, setRestitching] = useState<boolean>(false);
   const [ocrModal, setOcrModal] = useState<OcrModalState>(EMPTY_OCR_MODAL);
   const [recentCaptures, setRecentCaptures] = useState<RecentCaptureEntry[]>([]);
-  const [appVersion, setAppVersion] = useState<string>("0.4.0");
+  const [appVersion, setAppVersion] = useState<string>("0.5.0");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -199,6 +208,9 @@ function StudioApp() {
   const baseImageRef = useRef<HTMLImageElement | null>(null);
   const updateHandleRef = useRef<UpdateCheckHandle | null>(null);
   const previousDocRef = useRef<{ doc: DocumentState; baseImage: HTMLImageElement } | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  const gapBannerMount = useAnimatedMount(gapCount > 0, 160);
 
   docRef.current = doc;
   baseImageRef.current = baseImage;
@@ -210,6 +222,25 @@ function StudioApp() {
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const triggerCopiedFeedback = useCallback(() => {
+    setJustCopied(true);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      setJustCopied(false);
+      copiedTimerRef.current = null;
+    }, 1600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
   }, []);
 
   const size = toolSizes[tool] ?? 4;
@@ -224,8 +255,11 @@ function StudioApp() {
     document.documentElement.classList.add("theme-switching");
     setTheme(nextTheme);
     document.documentElement.dataset.theme = nextTheme;
+    void document.body.offsetHeight;
     requestAnimationFrame(() => {
-      document.documentElement.classList.remove("theme-switching");
+      requestAnimationFrame(() => {
+        document.documentElement.classList.remove("theme-switching");
+      });
     });
     try {
       localStorage.setItem("scrollforge_theme", nextTheme);
@@ -377,11 +411,15 @@ function StudioApp() {
 
         setBaseImage(img);
         setDoc(nextDoc);
+        if (!params.preserveViewport) {
+          setDocKey((k) => k + 1);
+        }
         setSelectedId(null);
         setPendingCrop(null);
 
         const gaps = params.gaps?.length ?? 0;
         setGapCount(gaps);
+        if (gaps > 0) setLastGapCount(gaps);
         setShowSeams(Boolean(params.keepSeamsOpen) || gaps > 0);
 
         if (params.reachedLimit) {
@@ -634,6 +672,48 @@ function StudioApp() {
     }
   }, [loadImagePayload, pushToast]);
 
+  const buildFileToastActions = useCallback(
+    (targetPath: string) => {
+      if (!isTauriRuntime()) return undefined;
+      return [
+        {
+          label: "Copy path",
+          onClick: () => {
+            void copyTextToClipboard(targetPath)
+              .then(() => {
+                triggerCopiedFeedback();
+                pushToast({
+                  kind: "success",
+                  message: "Path copied",
+                  subtitle: pathBasename(targetPath),
+                });
+              })
+              .catch((err) =>
+                pushToast({
+                  kind: "error",
+                  message: "Couldn't copy path",
+                  subtitle: err instanceof Error ? err.message : String(err),
+                }),
+              );
+          },
+        },
+        {
+          label: "Show in folder",
+          onClick: () => {
+            void revealInFolder(targetPath).catch((err) =>
+              pushToast({
+                kind: "error",
+                message: "Couldn't open folder",
+                subtitle: err instanceof Error ? err.message : String(err),
+              }),
+            );
+          },
+        },
+      ];
+    },
+    [pushToast, triggerCopiedFeedback],
+  );
+
   const handleSave = useCallback(async () => {
     if (!doc || !baseImage || exporting) return;
     setExporting(true);
@@ -645,17 +725,7 @@ function StudioApp() {
           kind: "success",
           message: "Saved",
           subtitle: pathBasename(saved),
-          actionLabel: isTauriRuntime() ? "Show in folder" : undefined,
-          onAction: isTauriRuntime()
-            ? () =>
-                void revealInFolder(saved).catch((err) =>
-                  pushToast({
-                    kind: "error",
-                    message: "Couldn't open folder",
-                    subtitle: err instanceof Error ? err.message : String(err),
-                  }),
-                )
-            : undefined,
+          actions: buildFileToastActions(saved),
         });
       }
     } catch (err) {
@@ -666,7 +736,7 @@ function StudioApp() {
     } finally {
       setExporting(false);
     }
-  }, [baseImage, doc, exporting, pushToast]);
+  }, [baseImage, buildFileToastActions, doc, exporting, pushToast]);
 
   const handleSaveAll = useCallback(async () => {
     if (!doc || !baseImage || exporting) return;
@@ -680,17 +750,7 @@ function StudioApp() {
           kind: "success",
           message: `Saved ${res.count} files`,
           subtitle: pathBasename(res.dir),
-          actionLabel: isTauriRuntime() ? "Show in folder" : undefined,
-          onAction: isTauriRuntime()
-            ? () =>
-                void revealInFolder(res.dir).catch((err) =>
-                  pushToast({
-                    kind: "error",
-                    message: "Couldn't open folder",
-                    subtitle: err instanceof Error ? err.message : String(err),
-                  }),
-                )
-            : undefined,
+          actions: buildFileToastActions(res.dir),
         });
       }
     } catch (err) {
@@ -701,7 +761,7 @@ function StudioApp() {
     } finally {
       setExporting(false);
     }
-  }, [baseImage, doc, exporting, pushToast]);
+  }, [baseImage, buildFileToastActions, doc, exporting, pushToast]);
 
   const handleCopy = useCallback(async () => {
     if (!doc || !baseImage || exporting) return;
@@ -709,7 +769,8 @@ function StudioApp() {
     try {
       const b64 = exportCompositePngBase64(baseImage, doc);
       await copyCompositeImage(b64);
-      pushToast({ kind: "success", message: "Copied to clipboard" });
+      triggerCopiedFeedback();
+      pushToast({ kind: "success", message: "Copied image to clipboard" });
     } catch (err) {
       pushToast({
         kind: "error",
@@ -718,7 +779,105 @@ function StudioApp() {
     } finally {
       setExporting(false);
     }
-  }, [baseImage, doc, exporting, pushToast]);
+  }, [baseImage, doc, exporting, pushToast, triggerCopiedFeedback]);
+
+  const handleQuickCopy = useCallback(
+    async (format: QuickExportFormat, copyMode: QuickCopyMode) => {
+      if (!doc || !baseImage || exporting) return;
+      setExporting(true);
+      try {
+        const b64 = exportCompositePngBase64(baseImage, doc);
+        const res = await quickExportAndCopy(b64, doc.filename, format, copyMode);
+        triggerCopiedFeedback();
+        const message =
+          format === "png"
+            ? copyMode === "file"
+              ? "Copied PNG file"
+              : "Copied PNG path"
+            : "Copied PDF path";
+        const subtitle =
+          copyMode === "file" ? "Ctrl+V to attach in chat or Explorer" : res.filename;
+        pushToast({
+          kind: "success",
+          message,
+          subtitle,
+          actions: [
+            {
+              label: "Show in folder",
+              onClick: () => {
+                void revealInFolder(res.path).catch((err) =>
+                  pushToast({
+                    kind: "error",
+                    message: "Couldn't open folder",
+                    subtitle: err instanceof Error ? err.message : String(err),
+                  }),
+                );
+              },
+            },
+          ],
+        });
+      } catch (err) {
+        pushToast({
+          kind: "error",
+          message: "Couldn't copy export",
+          subtitle: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setExporting(false);
+      }
+    },
+    [baseImage, doc, exporting, pushToast, triggerCopiedFeedback],
+  );
+
+  const handleCopyAiSlices = useCallback(
+    async (copyMode: AiSlicesCopyMode) => {
+      if (!doc || !baseImage || exporting) return;
+      setExporting(true);
+      try {
+        const b64 = exportCompositePngBase64(baseImage, doc);
+        const res = await exportAiSlicesAndCopy(b64, doc.filename, copyMode);
+        triggerCopiedFeedback();
+        const message =
+          copyMode === "files"
+            ? res.count === 1
+              ? "Copied 1 HD slice file"
+              : `Copied ${res.count} HD slice files`
+            : res.count === 1
+              ? "Copied 1 HD slice path"
+              : `Copied ${res.count} HD slice paths`;
+        const subtitle =
+          copyMode === "files" ? "Ctrl+V to attach in chat" : pathBasename(res.dir);
+        pushToast({
+          kind: "success",
+          message,
+          subtitle,
+          actions: [
+            {
+              label: "Show in folder",
+              onClick: () => {
+                void revealInFolder(res.dir).catch((err) =>
+                  pushToast({
+                    kind: "error",
+                    message: "Couldn't open folder",
+                    subtitle: err instanceof Error ? err.message : String(err),
+                  }),
+                );
+              },
+            },
+          ],
+        });
+      } catch (err) {
+        pushToast({
+          kind: "error",
+          message: "Couldn't create HD slices",
+          subtitle: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setExporting(false);
+      }
+    },
+    [baseImage, doc, exporting, pushToast, triggerCopiedFeedback],
+  );
 
   const handlePin = useCallback(async () => {
     if (!doc || !baseImage || exporting) return;
@@ -1009,17 +1168,7 @@ function StudioApp() {
             kind: "success",
             message: "PDF exported",
             subtitle: pathBasename(saved),
-            actionLabel: isTauriRuntime() ? "Show in folder" : undefined,
-            onAction: isTauriRuntime()
-              ? () =>
-                  void revealInFolder(saved).catch((err) =>
-                    pushToast({
-                      kind: "error",
-                      message: "Couldn't open folder",
-                      subtitle: err instanceof Error ? err.message : String(err),
-                    }),
-                  )
-              : undefined,
+            actions: buildFileToastActions(saved),
           });
         }
       } catch (err) {
@@ -1031,7 +1180,7 @@ function StudioApp() {
         setExporting(false);
       }
     },
-    [baseImage, doc, exporting, pushToast],
+    [baseImage, buildFileToastActions, doc, exporting, pushToast],
   );
 
   const handleApplyCrop = useCallback(
@@ -1137,6 +1286,9 @@ function StudioApp() {
         } else if (k === "s") {
           e.preventDefault();
           void handleSave();
+        } else if (k === "c" && e.shiftKey && docRef.current) {
+          e.preventDefault();
+          void handleQuickCopy("png", "path");
         } else if (k === "c" && docRef.current) {
           e.preventDefault();
           void handleCopy();
@@ -1209,6 +1361,7 @@ function StudioApp() {
     handleOpen,
     handlePaste,
     handlePin,
+    handleQuickCopy,
     handleRedo,
     handleSave,
     handleSaveAll,
@@ -1286,6 +1439,7 @@ function StudioApp() {
       <ToolDock
         hasDoc={Boolean(doc)}
         exporting={exporting}
+        justCopied={justCopied}
         activeTool={tool}
         activeShape={shape}
         canUndo={Boolean(doc && doc.undoStack.length > 0)}
@@ -1300,6 +1454,8 @@ function StudioApp() {
         onSave={() => void handleSave()}
         onSaveAll={() => void handleSaveAll()}
         onCopy={() => void handleCopy()}
+        onQuickCopy={(fmt, mode) => void handleQuickCopy(fmt, mode)}
+        onCopyAiSlices={(mode) => void handleCopyAiSlices(mode)}
         onPin={() => void handlePin()}
         onExportPdf={(m) => void handleExportPdf(m)}
       />
@@ -1324,33 +1480,37 @@ function StudioApp() {
         onExtractFullText={() => void runOcrExtraction()}
       />
 
-      {gapCount > 0 && (
-        <div role="status" className="gap-banner">
-          <div className="flex min-w-0 items-center gap-2">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 9v4" />
-              <path d="M12 17h.01" />
-              <path d="M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
-            </svg>
-            <span className="truncate">
-              Detected {gapCount} scroll gap(s) with low frame overlap.
-            </span>
-          </div>
-          <div className="flex flex-none items-center gap-2">
-            <button
-              type="button"
-              className="opt-btn sm"
-              onClick={() => setShowSeams((s) => !s)}
-            >
-              {showSeams ? "Hide seams" : "Show seams"}
-            </button>
-            <button
-              type="button"
-              className="opt-btn sm"
-              onClick={() => setGapCount(0)}
-            >
-              Dismiss
-            </button>
+      {gapBannerMount.mounted && (
+        <div className="gap-banner-wrap" data-state={gapBannerMount.state}>
+          <div className="gap-banner-inner">
+            <div role="status" className="gap-banner">
+              <div className="flex min-w-0 items-center gap-2">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 9v4" />
+                  <path d="M12 17h.01" />
+                  <path d="M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+                </svg>
+                <span className="truncate">
+                  Detected {gapCount > 0 ? gapCount : lastGapCount} scroll gap(s) with low frame overlap.
+                </span>
+              </div>
+              <div className="flex flex-none items-center gap-2">
+                <button
+                  type="button"
+                  className="opt-btn sm"
+                  onClick={() => setShowSeams((s) => !s)}
+                >
+                  {showSeams ? "Hide seams" : "Show seams"}
+                </button>
+                <button
+                  type="button"
+                  className="opt-btn sm"
+                  onClick={() => setGapCount(0)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -1359,6 +1519,7 @@ function StudioApp() {
         <div className="stage-wrap">
           <CanvasStage
             doc={doc}
+            docKey={docKey}
             baseImage={baseImage}
             tool={tool}
             color={color}
@@ -1393,19 +1554,18 @@ function StudioApp() {
             }}
             stageRef={stageRef}
           />
-          {showSeams && doc.seamYs.length > 0 && (
-            <SeamsPanel
-              seamYs={doc.seamYs}
-              gaps={doc.gaps}
-              meta={sessionMeta}
-              busy={restitching}
-              onJumpToSeam={handleJumpToSeam}
-              onNudgeSeam={handleNudgeSeam}
-              onDropFrame={handleDropFrameAtSeam}
-              onResetAll={() => void applyRestitch([], {})}
-              onClose={() => setShowSeams(false)}
-            />
-          )}
+          <SeamsPanel
+            open={showSeams && doc.seamYs.length > 0}
+            seamYs={doc.seamYs}
+            gaps={doc.gaps}
+            meta={sessionMeta}
+            busy={restitching}
+            onJumpToSeam={handleJumpToSeam}
+            onNudgeSeam={handleNudgeSeam}
+            onDropFrame={handleDropFrameAtSeam}
+            onResetAll={() => void applyRestitch([], {})}
+            onClose={() => setShowSeams(false)}
+          />
         </div>
       ) : (
         <main className="stage-area">
@@ -1449,7 +1609,7 @@ function StudioApp() {
 
       <OcrModal
         state={ocrModal}
-        onClose={() => setOcrModal(EMPTY_OCR_MODAL)}
+        onClose={() => setOcrModal((prev) => ({ ...prev, open: false }))}
         onCopyText={async (text) => {
           await copyTextToClipboard(text);
           pushToast({ kind: "success", message: "Copied text to clipboard" });

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Icon } from "../lib/icons";
+import { CopyMorphIcon, Icon } from "../lib/icons";
+import { useAnimatedMount } from "../lib/motion";
 import type { OcrExtractResult } from "../types/studio";
 
 export interface OcrModalState {
@@ -20,6 +21,7 @@ interface OcrModalProps {
 export function OcrModal({ state, onClose, onCopyText }: OcrModalProps) {
   const [textDraft, setTextDraft] = useState<string>("");
   const [copiedJustNow, setCopiedJustNow] = useState<boolean>(false);
+  const modalMount = useAnimatedMount(state.open, 150);
 
   useEffect(() => {
     setTextDraft(state.result?.text ?? "");
@@ -39,7 +41,7 @@ export function OcrModal({ state, onClose, onCopyText }: OcrModalProps) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [state.open, onClose]);
 
-  if (!state.open) return null;
+  if (!modalMount.mounted) return null;
 
   const hasText = Boolean(state.result && textDraft.trim().length > 0);
 
@@ -53,12 +55,14 @@ export function OcrModal({ state, onClose, onCopyText }: OcrModalProps) {
   return (
     <div
       className="modal-backdrop"
+      data-state={modalMount.state}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
         className="settings-modal ocr-modal"
+        data-state={modalMount.state}
         role="dialog"
         aria-modal="true"
         aria-labelledby="ocr-modal-title"
@@ -144,7 +148,7 @@ export function OcrModal({ state, onClose, onCopyText }: OcrModalProps) {
               className="opt-btn pri"
               onClick={() => void handleCopy()}
             >
-              <Icon name="copy" size={14} />
+              <CopyMorphIcon copied={copiedJustNow} size={14} />
               <span>{copiedJustNow ? "Copied" : "Copy text"}</span>
             </button>
           )}

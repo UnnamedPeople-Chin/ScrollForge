@@ -6,6 +6,236 @@ use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const AI_SLICE_MAX_HEIGHT: u32 = 1600;
+pub const AI_SLICE_OVERLAP: u32 = 60;
+
+pub fn sanitize_filename_stem(raw: &str) -> String {
+    let base = Path::new(raw)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(raw);
+    let mut cleaned = String::with_capacity(base.len().min(80));
+    for ch in base.chars() {
+        if cleaned.len() >= 80 {
+            break;
+        }
+        let invalid = matches!(
+            ch,
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
+        ) || ch.is_control();
+        cleaned.push(if invalid { '_' } else { ch });
+    }
+    let trimmed = cleaned.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    if trimmed.is_empty() {
+        "ScrollForge_export".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn unique_path_in_dir(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let safe_stem = sanitize_filename_stem(stem);
+    let clean_ext = ext.trim().trim_start_matches('.');
+    let first = dir.join(format!("{safe_stem}.{clean_ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..=9999u32 {
+        let candidate = dir.join(format!("{safe_stem}_{n}.{clean_ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    dir.join(format!("{safe_stem}_{stamp}.{clean_ext}"))
+}
+
+pub fn unique_dir_in_dir(parent: &Path, base_name: &str) -> PathBuf {
+    let safe_name = sanitize_filename_stem(base_name);
+    let first = parent.join(&safe_name);
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..=9999u32 {
+        let candidate = parent.join(format!("{safe_name}_{n}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    parent.join(format!("{safe_name}_{stamp}"))
+}
+
+pub fn compute_hd_slice_ranges(img_h: u32, max_slice_h: u32, overlap_px: u32) -> Vec<(u32, u32)> {
+    if img_h == 0 {
+        return Vec::new();
+    }
+    let max_h = max_slice_h.max(200);
+    let overlap = overlap_px.min(max_h / 4);
+    if img_h <= max_h {
+        return vec![(0, img_h)];
+    }
+
+    let stride = (max_h - overlap).max(1);
+    let mut ranges = Vec::new();
+    let mut y = 0u32;
+    while y < img_h {
+        if !ranges.is_empty() && y.saturating_add(overlap) >= img_h {
+            break;
+        }
+        let remaining = img_h - y;
+        if remaining <= max_h {
+            ranges.push((y, remaining));
+            break;
+        }
+        ranges.push((y, max_h));
+        y = y.saturating_add(stride);
+    }
+    ranges
+}
+
+pub fn export_ai_slices_from_png(
+    png_bytes: &[u8],
+    dir: &Path,
+    max_slice_h: u32,
+    overlap_px: u32,
+) -> Result<Vec<PathBuf>, String> {
+    let rgba = decode_png_to_rgba(png_bytes)?;
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return Err("Cannot slice an empty image".to_string());
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("Failed to create slice folder: {e}"))?;
+
+    let ranges = compute_hd_slice_ranges(h, max_slice_h, overlap_px);
+    let pad_width = if ranges.len() >= 100 { 3 } else { 2 };
+    let mut saved = Vec::with_capacity(ranges.len());
+
+    for (idx, (y, slice_h)) in ranges.into_iter().enumerate() {
+        let crop = image::imageops::crop_imm(&rgba, 0, y, w, slice_h).to_image();
+        let file_name = format!("slice_{:0width$}.png", idx + 1, width = pad_width);
+        let out_path = dir.join(file_name);
+        crop.save_with_format(&out_path, ImageFormat::Png)
+            .map_err(|e| format!("Failed to save slice {}: {e}", idx + 1))?;
+        saved.push(out_path);
+    }
+
+    Ok(saved)
+}
+
+pub fn build_cf_hdrop_payload(paths: &[PathBuf]) -> Result<Vec<u8>, String> {
+    if paths.is_empty() {
+        return Err("No files to copy to clipboard".to_string());
+    }
+
+    let mut buf = Vec::with_capacity(20 + paths.len() * 128);
+    // DROPFILES header (20 bytes): pFiles=20, pt=(0,0), fNC=0, fWide=1 (UTF-16LE).
+    buf.extend_from_slice(&20u32.to_le_bytes());
+    buf.extend_from_slice(&0i32.to_le_bytes());
+    buf.extend_from_slice(&0i32.to_le_bytes());
+    buf.extend_from_slice(&0i32.to_le_bytes());
+    buf.extend_from_slice(&1i32.to_le_bytes());
+
+    for p in paths {
+        let raw = p.to_string_lossy();
+        let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+        for unit in clean.encode_utf16() {
+            buf.extend_from_slice(&unit.to_le_bytes());
+        }
+        buf.extend_from_slice(&0u16.to_le_bytes());
+    }
+    // Final double-null terminator.
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    Ok(buf)
+}
+
+pub fn copy_files_to_clipboard(paths: &[PathBuf]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("No files to copy to clipboard".to_string());
+    }
+    for p in paths {
+        if !p.exists() {
+            return Err(format!("File not found for clipboard copy: {}", p.display()));
+        }
+    }
+    let payload = build_cf_hdrop_payload(paths)?;
+
+    #[cfg(windows)]
+    {
+        use std::thread;
+        use std::time::Duration;
+        use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        };
+        use windows::Win32::System::Memory::{
+            GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+        };
+
+        const CF_HDROP_FORMAT: u32 = 15;
+
+        struct ClipboardGuard;
+        impl Drop for ClipboardGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = CloseClipboard();
+                }
+            }
+        }
+
+        unsafe {
+            let hglobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, payload.len())
+                .map_err(|e| format!("Failed to allocate clipboard memory: {e}"))?;
+
+            let ptr = GlobalLock(hglobal);
+            if ptr.is_null() {
+                let _ = GlobalFree(hglobal);
+                return Err("Failed to lock clipboard memory".to_string());
+            }
+            std::ptr::copy_nonoverlapping(payload.as_ptr(), ptr as *mut u8, payload.len());
+            let _ = GlobalUnlock(hglobal);
+
+            let mut opened = false;
+            for _ in 0..5 {
+                if OpenClipboard(HWND::default()).is_ok() {
+                    opened = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            if !opened {
+                let _ = GlobalFree(hglobal);
+                return Err("Clipboard is busy. Try copying again.".to_string());
+            }
+
+            let _guard = ClipboardGuard;
+            if let Err(e) = EmptyClipboard() {
+                let _ = GlobalFree(hglobal);
+                return Err(format!("Failed to clear clipboard: {e}"));
+            }
+            if let Err(e) = SetClipboardData(CF_HDROP_FORMAT, HANDLE(hglobal.0)) {
+                let _ = GlobalFree(hglobal);
+                return Err(format!("Failed to set clipboard file list: {e}"));
+            }
+            // Ownership of hglobal now belongs to the Windows clipboard.
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = payload;
+        Err("Copying files to clipboard is only supported on Windows".to_string())
+    }
+}
 
 pub fn encode_rgba_as_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
@@ -373,5 +603,100 @@ mod tests {
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("/Count 2"), "expected 2 split pages in continuous PDF");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_filename_stem_and_unique_paths() {
+        assert_eq!(sanitize_filename_stem("chat:2026*01?.png"), "chat_2026_01_");
+        assert_eq!(sanitize_filename_stem("   ...  "), "ScrollForge_export");
+
+        let dir = temp_dir("exporter_unique");
+        let first = unique_path_in_dir(&dir, "capture.png", "png");
+        assert_eq!(first, dir.join("capture.png"));
+        fs::write(&first, b"a").expect("write first");
+
+        let second = unique_path_in_dir(&dir, "capture.png", "png");
+        assert_eq!(second, dir.join("capture_2.png"));
+
+        let d1 = unique_dir_in_dir(&dir, "capture_slices");
+        assert_eq!(d1, dir.join("capture_slices"));
+        fs::create_dir_all(&d1).expect("mkdir d1");
+        let d2 = unique_dir_in_dir(&dir, "capture_slices");
+        assert_eq!(d2, dir.join("capture_slices_2"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compute_hd_slice_ranges_handles_short_exact_and_tall_captures() {
+        assert_eq!(compute_hd_slice_ranges(0, 1600, 60), vec![]);
+        assert_eq!(compute_hd_slice_ranges(900, 1600, 60), vec![(0, 900)]);
+        assert_eq!(compute_hd_slice_ranges(1600, 1600, 60), vec![(0, 1600)]);
+
+        let tall = compute_hd_slice_ranges(6879, AI_SLICE_MAX_HEIGHT, AI_SLICE_OVERLAP);
+        assert_eq!(
+            tall,
+            vec![
+                (0, 1600),
+                (1540, 1600),
+                (3080, 1600),
+                (4620, 1600),
+                (6160, 719),
+            ]
+        );
+        // Adjacent slices overlap by 60px and cover the entire 6879px height.
+        for pair in tall.windows(2) {
+            assert_eq!(pair[0].0 + pair[0].1 - pair[1].0, 60);
+        }
+        let last = tall.last().expect("non-empty slices");
+        assert_eq!(last.0 + last.1, 6879);
+    }
+
+    #[test]
+    fn export_ai_slices_writes_lossless_png_files() {
+        let dir = temp_dir("exporter_slices");
+        let img = sample_rgba(240, 3400);
+        let png = encode_rgba_as_png(&img).expect("encode png");
+        let out_dir = dir.join("chat_slices");
+
+        let paths = export_ai_slices_from_png(&png, &out_dir, 1600, 60).expect("export slices");
+        assert_eq!(paths.len(), 3);
+        assert!(paths[0].ends_with("slice_01.png"));
+        assert!(paths[2].ends_with("slice_03.png"));
+        for p in &paths {
+            assert!(p.exists());
+            let decoded = image::open(p).expect("open slice");
+            assert_eq!(decoded.width(), 240);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_cf_hdrop_payload_encodes_dropfiles_header_and_utf16_paths() {
+        assert!(build_cf_hdrop_payload(&[]).is_err());
+
+        let paths = vec![
+            PathBuf::from(r"\\?\C:\Users\Demo\a.png"),
+            PathBuf::from(r"C:\Users\Demo\b.png"),
+        ];
+        let bytes = build_cf_hdrop_payload(&paths).expect("build payload");
+        assert!(bytes.len() > 24);
+        assert_eq!(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]), 20);
+        assert_eq!(i32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]), 1);
+
+        let u16_units: Vec<u16> = bytes[20..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        // Must end with double null terminator.
+        assert!(u16_units.len() >= 2);
+        assert_eq!(u16_units[u16_units.len() - 2], 0);
+        assert_eq!(u16_units[u16_units.len() - 1], 0);
+
+        let decoded = String::from_utf16(&u16_units).expect("valid utf16");
+        assert_eq!(decoded, "C:\\Users\\Demo\\a.png\0C:\\Users\\Demo\\b.png\0\0");
     }
 }

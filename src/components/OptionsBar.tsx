@@ -1,4 +1,6 @@
+import { useRef } from "react";
 import { Icon, type IconName } from "../lib/icons";
+import { useSlidingIndicator } from "../lib/motion";
 import type { ShapeKind, ToolId } from "../types/studio";
 
 export const INK_SWATCHES: Array<{ hex: string; name: string }> = [
@@ -62,6 +64,13 @@ export function OptionsBar({
   onApplyCrop,
   onExtractFullText,
 }: OptionsBarProps) {
+  const shapeSegRef = useRef<HTMLDivElement>(null);
+  const shapePill = useSlidingIndicator(
+    shapeSegRef,
+    tool === "shapes" ? shape : null,
+    hasDoc && tool === "shapes",
+  );
+
   const showSwatches = ["highlight", "text", "pen", "shapes"].includes(tool);
   const showStepper = ["highlight", "text", "pen", "shapes", "blur"].includes(tool);
   const sizeLabel = tool === "text" ? "Font" : tool === "blur" ? "Block" : "Stroke";
@@ -80,7 +89,7 @@ export function OptionsBar({
       {!hasDoc ? (
         <span className="hint">Load or capture an image to start editing</span>
       ) : (
-        <>
+        <div key={tool} className="opts-content">
           {showSwatches && (
             <>
               <div className="flex items-center gap-1" role="radiogroup" aria-label="Ink color">
@@ -133,12 +142,26 @@ export function OptionsBar({
           {tool === "shapes" && (
             <>
               <i className="divider-v" aria-hidden="true" />
-              <div className="shape-seg" role="radiogroup" aria-label="Active shape">
+              <div
+                ref={shapeSegRef}
+                className="shape-seg"
+                data-pill-ready={shapePill.ready ? "true" : undefined}
+                role="radiogroup"
+                aria-label="Active shape"
+              >
+                {shapePill.ready && shapePill.style && (
+                  <span
+                    className={`sliding-pill ${shapePill.animated ? "is-animated" : ""}`}
+                    style={shapePill.style}
+                    aria-hidden="true"
+                  />
+                )}
                 {SHAPES.map((s) => (
                   <button
                     key={s}
                     type="button"
                     role="radio"
+                    data-pill-key={s}
                     aria-checked={shape === s}
                     aria-label={s}
                     title={s}
@@ -220,7 +243,7 @@ export function OptionsBar({
               </kbd>
             </button>
           )}
-        </>
+        </div>
       )}
     </div>
   );

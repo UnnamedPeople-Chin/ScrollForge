@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { formatHotkeyFromEvent } from "../lib/hotkeys";
 import { Icon } from "../lib/icons";
+import { useAnimatedMount, useSlidingIndicator } from "../lib/motion";
 import { isTauriRuntime, pickExportDirDialog } from "../lib/tauriApi";
 import type {
   AppSettings,
@@ -58,6 +59,9 @@ export function SettingsModal({
   const [recordingTarget, setRecordingTarget] = useState<"primary" | "secondary" | null>(null);
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
   const updatesRef = useRef<HTMLDivElement>(null);
+  const speedSegRef = useRef<HTMLDivElement>(null);
+  const modalMount = useAnimatedMount(open, 150);
+  const speedPill = useSlidingIndicator(speedSegRef, draft.auto_scroll_speed, modalMount.mounted);
 
   useEffect(() => {
     if (open) {
@@ -120,7 +124,7 @@ export function SettingsModal({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [draft.capture_hotkey, draft.capture_hotkey_alt, onClose, open, recordingTarget]);
 
-  if (!open) return null;
+  if (!modalMount.mounted) return null;
 
   const activeDir = draft.default_export_dir ?? resolvedDefaultDir;
   const folderDisplay = draft.default_export_dir
@@ -145,12 +149,14 @@ export function SettingsModal({
   return (
     <div
       className="modal-backdrop"
+      data-state={modalMount.state}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
         className="settings-modal"
+        data-state={modalMount.state}
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
@@ -213,12 +219,26 @@ export function SettingsModal({
               <div className="setting-label">Auto-scroll speed</div>
               <div className="setting-desc">Wheel step distance and tick interval</div>
             </div>
-            <div className="shape-seg" role="radiogroup" aria-label="Auto-scroll speed">
+            <div
+              ref={speedSegRef}
+              className="shape-seg"
+              data-pill-ready={speedPill.ready ? "true" : undefined}
+              role="radiogroup"
+              aria-label="Auto-scroll speed"
+            >
+              {speedPill.ready && speedPill.style && (
+                <span
+                  className={`sliding-pill ${speedPill.animated ? "is-animated" : ""}`}
+                  style={speedPill.style}
+                  aria-hidden="true"
+                />
+              )}
               {SPEED_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
                   role="radio"
+                  data-pill-key={opt.value}
                   aria-checked={draft.auto_scroll_speed === opt.value}
                   className={draft.auto_scroll_speed === opt.value ? "on" : ""}
                   style={{ width: "auto", padding: "0 10px" }}
@@ -353,6 +373,10 @@ export function SettingsModal({
               <div className="shortcut-item">
                 <span>Cancel active capture</span>
                 <kbd className="kbd">Esc x2</kbd>
+              </div>
+              <div className="shortcut-item">
+                <span>Copy PNG path</span>
+                <kbd className="kbd">Ctrl+Shift+C</kbd>
               </div>
             </div>
             {displayHotkeyError && (
