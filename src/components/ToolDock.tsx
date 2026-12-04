@@ -216,6 +216,7 @@ export function ToolDock({
           {NAV_TOOLS.map(renderToolIcon)}
           <i className="dock-sep" aria-hidden="true" />
           {renderToolIcon({ id: "crop", label: "Crop", key: "C" })}
+          {renderToolIcon({ id: "ocr", label: "Extract Text", key: "O" })}
           <i className="dock-sep" aria-hidden="true" />
           {DRAW_TOOLS.map(renderToolIcon)}
 

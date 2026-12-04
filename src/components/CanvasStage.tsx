@@ -33,6 +33,7 @@ interface CanvasStageProps {
   onSelectId: (id: string | null) => void;
   onPendingCropChange: (crop: CropRect | null) => void;
   onApplyCrop: (crop: CropRect) => void;
+  onOcrRegion?: (region: CropRect) => void;
   onAddAnnotation: (ann: AnnotationItem) => void;
   onRemoveAnnotationsBatch: (ids: string[], before: DocumentSnapshot) => void;
   onCommitTranslate: (id: string, dx: number, dy: number, before: DocumentSnapshot) => void;
@@ -80,6 +81,7 @@ export function CanvasStage({
   onSelectId,
   onPendingCropChange,
   onApplyCrop,
+  onOcrRegion,
   onAddAnnotation,
   onRemoveAnnotationsBatch,
   onCommitTranslate,
@@ -92,6 +94,7 @@ export function CanvasStage({
     typeof window !== "undefined" ? Math.min(3, window.devicePixelRatio || 1) : 1,
   );
   const [draftAnn, setDraftAnn] = useState<AnnotationItem | null>(null);
+  const [draftOcr, setDraftOcr] = useState<CropRect | null>(null);
   const [dragOffset, setDragOffset] = useState<{ id: string; dx: number; dy: number } | null>(null);
   const [erasingIds, setErasingIds] = useState<Set<string>>(() => new Set());
   const [isPanning, setIsPanning] = useState<boolean>(false);
@@ -278,6 +281,22 @@ export function CanvasStage({
       ctx.restore();
     }
 
+    if (tool === "ocr" && draftOcr) {
+      const ox = Math.max(activeRect.x, Math.min(draftOcr.x, draftOcr.x + draftOcr.w));
+      const oy = Math.max(activeRect.y, Math.min(draftOcr.y, draftOcr.y + draftOcr.h));
+      const ow = Math.min(activeRect.x + activeRect.w - ox, Math.abs(draftOcr.w));
+      const oh = Math.min(activeRect.y + activeRect.h - oy, Math.abs(draftOcr.h));
+
+      ctx.save();
+      ctx.fillStyle = "rgba(201, 243, 29, 0.12)";
+      ctx.fillRect(ox, oy, ow, oh);
+      ctx.strokeStyle = "#C9F31D";
+      ctx.lineWidth = 2 / zoom;
+      ctx.setLineDash([6 / zoom, 4 / zoom]);
+      ctx.strokeRect(ox, oy, ow, oh);
+      ctx.restore();
+    }
+
     ctx.restore();
 
     // Screen-space overlays (selection outline + handles, seam lines + crisp 11px labels)
@@ -345,6 +364,24 @@ export function CanvasStage({
       });
     }
 
+    if (tool === "ocr" && draftOcr && draftOcr.w >= 4 && draftOcr.h >= 4) {
+      const sx = (draftOcr.x - activeRect.x) * zoom;
+      const sy = (draftOcr.y - activeRect.y) * zoom;
+      const pill = `OCR ${Math.round(draftOcr.w)}x${Math.round(draftOcr.h)} px`;
+      ctx.save();
+      ctx.font = '500 11px "JetBrains Mono", Consolas, monospace';
+      const tw = ctx.measureText(pill).width + 12;
+      const th = 20;
+      const bx = Math.max(4, Math.min(displayW - tw - 4, sx));
+      const by = sy > 26 ? sy - 24 : sy + 4;
+      ctx.fillStyle = "#0B0B0B";
+      ctx.fillRect(bx, by, tw, th);
+      ctx.fillStyle = "#C9F31D";
+      ctx.textBaseline = "middle";
+      ctx.fillText(pill, bx + 6, by + th / 2);
+      ctx.restore();
+    }
+
     ctx.restore();
   }, [
     activeRect,
@@ -355,6 +392,7 @@ export function CanvasStage({
     displayW,
     doc,
     draftAnn,
+    draftOcr,
     dragOffset,
     erasingIds,
     pendingCrop,
@@ -439,6 +477,14 @@ export function CanvasStage({
       setDraftAnn(null);
     }
 
+    if (draftOcr) {
+      const thresh = Math.max(6, 8 / zoom);
+      if (draftOcr.w >= thresh && draftOcr.h >= thresh) {
+        onOcrRegion?.(draftOcr);
+      }
+      setDraftOcr(null);
+    }
+
     // Consume clientX/clientY to satisfy lint if unused in branches above.
     void clientX;
     void clientY;
@@ -468,6 +514,13 @@ export function CanvasStage({
       e.currentTarget.setPointerCapture(e.pointerId);
       dragOriginRef.current = pt;
       onPendingCropChange({ x: pt.x, y: pt.y, w: 1, h: 1 });
+      return;
+    }
+
+    if (tool === "ocr") {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragOriginRef.current = pt;
+      setDraftOcr({ x: pt.x, y: pt.y, w: 1, h: 1 });
       return;
     }
 
@@ -551,6 +604,7 @@ export function CanvasStage({
       panningRef.current.active ||
       dragOriginRef.current !== null ||
       draftAnn !== null ||
+      draftOcr !== null ||
       beforeSnapRef.current !== null;
 
     if (activeGesture && e.buttons === 0) {
@@ -603,6 +657,16 @@ export function CanvasStage({
 
     if (tool === "crop" && pendingCrop) {
       onPendingCropChange({
+        x: Math.min(origin.x, clamped.x),
+        y: Math.min(origin.y, clamped.y),
+        w: Math.abs(clamped.x - origin.x),
+        h: Math.abs(clamped.y - origin.y),
+      });
+      return;
+    }
+
+    if (tool === "ocr" && draftOcr) {
+      setDraftOcr({
         x: Math.min(origin.x, clamped.x),
         y: Math.min(origin.y, clamped.y),
         w: Math.abs(clamped.x - origin.x),

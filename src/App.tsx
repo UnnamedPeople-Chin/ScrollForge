@@ -9,6 +9,7 @@ import {
   RegionBorderView,
   RegionSelectorView,
 } from "./components/OverlayViews";
+import { OcrModal, type OcrModalState } from "./components/OcrModal";
 import { SeamsPanel } from "./components/SeamsPanel";
 import { SettingsModal } from "./components/SettingsModal";
 import { StatusFooter } from "./components/StatusFooter";
@@ -20,6 +21,7 @@ import {
   clampZoom,
   createDocument,
   exportCompositePngBase64,
+  exportRegionPngBase64,
   getOutputSize,
   MAX_CANVAS_AREA,
   MAX_CANVAS_SIDE,
@@ -31,25 +33,35 @@ import {
   undoDocument,
   zoomStep,
 } from "./lib/documentModel";
+import { matchesHotkeyEvent } from "./lib/hotkeys";
 import {
   beginRegionSelection,
+  checkAppUpdate,
+  clearRecentCaptures,
   copyCompositeImage,
+  copyTextToClipboard,
   exportCompositePdfDialog,
+  extractImageText,
+  getAppVersion,
   getDefaultExportDir,
+  getRecentCaptures,
   getSessionFramesMeta,
   getSettings,
   isTauriRuntime,
   listenEvent,
   openImageDialog,
   openImageFile,
+  openReleasesPage,
   pasteClipboardImage,
   pinCompositeImage,
+  removeRecentCapture,
   restitchSession,
   revealInFolder,
   saveAllFramesDialog,
   saveCompositeDialog,
   takeLatestCapture,
   updateSettings,
+  type UpdateCheckHandle,
 } from "./lib/tauriApi";
 import type {
   AnnotationItem,
@@ -59,16 +71,20 @@ import type {
   DocumentSnapshot,
   DocumentState,
   PdfMode,
+  RecentCaptureEntry,
   SessionFramesMeta,
   ShapeKind,
   ThemeMode,
   ToolId,
+  UpdateInfo,
+  UpdateStatus,
 } from "./types/studio";
 
 const SHORTCUT_TOOLS: Record<string, ToolId> = {
   v: "select",
   h: "pan",
   c: "crop",
+  o: "ocr",
   b: "blur",
   m: "highlight",
   t: "text",
@@ -81,6 +97,7 @@ const DEFAULT_TOOL_SIZES: Record<ToolId, number> = {
   select: 4,
   pan: 4,
   crop: 4,
+  ocr: 4,
   blur: 14,
   highlight: 18,
   text: 16,
@@ -95,6 +112,18 @@ const DEFAULT_SETTINGS: AppSettings = {
   stitch_min_confidence: 0.78,
   auto_scroll_speed: "normal",
   launch_on_startup: false,
+  capture_hotkey: "F9",
+  capture_hotkey_alt: "Ctrl+Alt+S",
+  check_updates_on_startup: true,
+};
+
+const EMPTY_OCR_MODAL: OcrModalState = {
+  open: false,
+  loading: false,
+  sourceLabel: "Full image",
+  result: null,
+  error: null,
+  autoCopied: false,
 };
 
 const EMPTY_SESSION_META: SessionFramesMeta = {
@@ -119,6 +148,7 @@ const TOOL_FOOTER_HINTS: Record<ToolId, string> = {
   select: "Ready · click an annotation to select",
   pan: "Ready · drag or hold Space to pan",
   crop: "Crop · drag to select, Enter to apply",
+  ocr: "OCR · drag an area or click Extract full image",
   blur: "Blur · drag over sensitive areas",
   highlight: "Highlight · hold Shift for straight line",
   text: "Text · click to place note",
@@ -146,11 +176,20 @@ function StudioApp() {
   const [gapCount, setGapCount] = useState<number>(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [settingsSection, setSettingsSection] = useState<"general" | "updates">("general");
   const [settingsState, setSettingsState] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [savingSettings, setSavingSettings] = useState<boolean>(false);
+  const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
   const [resolvedExportDir, setResolvedExportDir] = useState<string | null>(null);
   const [sessionMeta, setSessionMeta] = useState<SessionFramesMeta>(EMPTY_SESSION_META);
   const [restitching, setRestitching] = useState<boolean>(false);
+  const [ocrModal, setOcrModal] = useState<OcrModalState>(EMPTY_OCR_MODAL);
+  const [recentCaptures, setRecentCaptures] = useState<RecentCaptureEntry[]>([]);
+  const [appVersion, setAppVersion] = useState<string>("0.4.0");
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -158,6 +197,7 @@ function StudioApp() {
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   const docRef = useRef<DocumentState | null>(null);
   const baseImageRef = useRef<HTMLImageElement | null>(null);
+  const updateHandleRef = useRef<UpdateCheckHandle | null>(null);
   const previousDocRef = useRef<{ doc: DocumentState; baseImage: HTMLImageElement } | null>(null);
 
   docRef.current = doc;
@@ -202,6 +242,9 @@ function StudioApp() {
 
   useEffect(() => {
     let disposed = false;
+    let startupTimer: number | null = null;
+    let unlistenHistory: (() => void) | null = null;
+
     void getSettings().then((s) => {
       if (disposed) return;
       settingsRef.current = s;
@@ -214,14 +257,55 @@ function StudioApp() {
       } catch {
         // ignore
       }
+
+      if (s.check_updates_on_startup && isTauriRuntime()) {
+        startupTimer = window.setTimeout(() => {
+          void checkAppUpdate()
+            .then(async (handle) => {
+              if (disposed) {
+                await handle?.close();
+                return;
+              }
+              if (handle) {
+                await updateHandleRef.current?.close();
+                updateHandleRef.current = handle;
+                setUpdateInfo(handle.info);
+                setUpdateStatus("available");
+              }
+            })
+            .catch(() => {
+              // Silent on background startup check when offline.
+            });
+        }, 3500);
+      }
     });
+
     if (isTauriRuntime()) {
       void getDefaultExportDir().then((dir) => {
         if (!disposed) setResolvedExportDir(dir);
       });
+      void getRecentCaptures().then((list) => {
+        if (!disposed) setRecentCaptures(list);
+      });
+      void getAppVersion().then((v) => {
+        if (!disposed) setAppVersion(v);
+      });
+      void listenEvent<void>("recent-captures-updated", () => {
+        void getRecentCaptures().then((list) => {
+          if (!disposed) setRecentCaptures(list);
+        });
+      }).then((fn) => {
+        if (disposed) fn();
+        else unlistenHistory = fn;
+      });
     }
+
     return () => {
       disposed = true;
+      if (startupTimer !== null) window.clearTimeout(startupTimer);
+      if (unlistenHistory) unlistenHistory();
+      void updateHandleRef.current?.close();
+      updateHandleRef.current = null;
     };
   }, []);
 
@@ -662,6 +746,7 @@ function StudioApp() {
   const handleSaveSettings = useCallback(
     async (next: AppSettings) => {
       setSavingSettings(true);
+      setSettingsSaveError(null);
       try {
         if (next.theme !== theme) {
           applyTheme(next.theme, false);
@@ -675,10 +760,12 @@ function StudioApp() {
         setSettingsOpen(false);
         pushToast({ kind: "success", message: "Settings saved" });
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setSettingsSaveError(msg);
         pushToast({
           kind: "error",
           message: "Couldn't save settings",
-          subtitle: err instanceof Error ? err.message : String(err),
+          subtitle: msg,
         });
       } finally {
         setSavingSettings(false);
@@ -686,6 +773,150 @@ function StudioApp() {
     },
     [applyTheme, pushToast, theme],
   );
+
+  const runOcrExtraction = useCallback(
+    async (region?: CropRect) => {
+      const curDoc = docRef.current;
+      const curImg = baseImageRef.current;
+      if (!curDoc || !curImg || ocrModal.loading) return;
+
+      const label = region
+        ? `Area (${Math.round(Math.abs(region.w))}x${Math.round(Math.abs(region.h))})`
+        : "Full image";
+      setOcrModal({
+        open: true,
+        loading: true,
+        sourceLabel: label,
+        result: null,
+        error: null,
+        autoCopied: false,
+      });
+
+      try {
+        const b64 = region
+          ? exportRegionPngBase64(curImg, curDoc, region)
+          : exportCompositePngBase64(curImg, curDoc);
+        const result = await extractImageText(b64);
+        let autoCopied = false;
+        if (result.text.trim().length > 0) {
+          try {
+            await copyTextToClipboard(result.text);
+            autoCopied = true;
+          } catch {
+            autoCopied = false;
+          }
+        }
+        setOcrModal({
+          open: true,
+          loading: false,
+          sourceLabel: label,
+          result,
+          error: null,
+          autoCopied,
+        });
+      } catch (err) {
+        setOcrModal({
+          open: true,
+          loading: false,
+          sourceLabel: label,
+          result: null,
+          error: err instanceof Error ? err.message : String(err),
+          autoCopied: false,
+        });
+      }
+    },
+    [ocrModal.loading],
+  );
+
+  const handleOpenRecent = useCallback(
+    async (entry: RecentCaptureEntry) => {
+      if (!isTauriRuntime()) return;
+      try {
+        const payload = await openImageFile(entry.path);
+        loadImagePayload({
+          imageBase64: payload.image_base64,
+          width: payload.width,
+          height: payload.height,
+          filename: payload.filename,
+        });
+      } catch (err) {
+        pushToast({
+          kind: "error",
+          message: "Couldn't open recent file",
+          subtitle: err instanceof Error ? err.message : String(err),
+        });
+        void getRecentCaptures().then(setRecentCaptures).catch(() => {});
+      }
+    },
+    [loadImagePayload, pushToast],
+  );
+
+  const handleRemoveRecent = useCallback(async (id: string) => {
+    try {
+      const next = await removeRecentCapture(id);
+      setRecentCaptures(next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleClearRecent = useCallback(async () => {
+    try {
+      await clearRecentCaptures();
+      setRecentCaptures([]);
+      pushToast({ kind: "success", message: "Cleared recent history" });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        message: "Couldn't clear history",
+        subtitle: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, [pushToast]);
+
+  const handleCheckUpdates = useCallback(async () => {
+    setUpdateStatus("checking");
+    setUpdateError(null);
+    setUpdateProgress(null);
+    try {
+      await updateHandleRef.current?.close();
+      updateHandleRef.current = null;
+      const handle = await checkAppUpdate();
+      if (handle) {
+        updateHandleRef.current = handle;
+        setUpdateInfo(handle.info);
+        setUpdateStatus("available");
+      } else {
+        setUpdateInfo(null);
+        setUpdateStatus("up-to-date");
+      }
+    } catch (err) {
+      setUpdateStatus("error");
+      setUpdateError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const handleInstallUpdate = useCallback(async () => {
+    const handle = updateHandleRef.current;
+    if (!handle) {
+      await handleCheckUpdates();
+      return;
+    }
+    setUpdateStatus("downloading");
+    setUpdateError(null);
+    setUpdateProgress(0);
+    try {
+      await handle.downloadAndInstall((pct) => {
+        setUpdateProgress(pct);
+        if (pct === 100) {
+          setUpdateStatus("installing");
+        }
+      });
+    } catch (err) {
+      setUpdateStatus("error");
+      setUpdateError(err instanceof Error ? err.message : String(err));
+    }
+  }, [handleCheckUpdates]);
 
   const applyRestitch = useCallback(
     async (nextDropped: number[], nextNudges: Record<number, number>) => {
@@ -857,7 +1088,7 @@ function StudioApp() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (settingsOpen) return;
+      if (settingsOpen || ocrModal.open) return;
       if (isEditableTarget(e.target)) return;
 
       if (e.key === " " && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -868,7 +1099,12 @@ function StudioApp() {
         return;
       }
 
-      if (e.key === "F9") {
+      const activeSettings = settingsRef.current;
+      if (
+        matchesHotkeyEvent(e, activeSettings.capture_hotkey) ||
+        (activeSettings.capture_hotkey_alt &&
+          matchesHotkeyEvent(e, activeSettings.capture_hotkey_alt))
+      ) {
         e.preventDefault();
         void handleCapture();
         return;
@@ -880,10 +1116,15 @@ function StudioApp() {
         const k = e.key.toLowerCase();
         if (e.key === ",") {
           e.preventDefault();
+          setSettingsSection("general");
+          setSettingsSaveError(null);
           setSettingsOpen(true);
         } else if (k === "p" && e.shiftKey && docRef.current) {
           e.preventDefault();
           void handlePin();
+        } else if (k === "t" && e.shiftKey && docRef.current) {
+          e.preventDefault();
+          void runOcrExtraction();
         } else if (k === "o") {
           e.preventDefault();
           void handleOpen();
@@ -973,9 +1214,11 @@ function StudioApp() {
     handleSaveAll,
     handleUndo,
     pendingCrop,
+    runOcrExtraction,
     selectToolSafe,
     selectedId,
     settingsOpen,
+    ocrModal.open,
     stepZoom,
     tool,
   ]);
@@ -1021,13 +1264,20 @@ function StudioApp() {
         filename={doc?.filename ?? null}
         theme={theme}
         capturing={capturing}
+        captureHotkey={settingsState.capture_hotkey}
+        recentCaptures={recentCaptures}
+        availableUpdateVersion={updateStatus === "available" ? updateInfo?.version ?? null : null}
         onOpen={() => void handleOpen()}
+        onOpenRecent={(entry) => void handleOpenRecent(entry)}
+        onClearRecent={() => void handleClearRecent()}
         onPaste={() => void handlePaste()}
         onThemeChange={(t) => applyTheme(t)}
-        onOpenSettings={() => {
+        onOpenSettings={(focusUpdates) => {
           if (isTauriRuntime()) {
             void getDefaultExportDir().then(setResolvedExportDir).catch(() => {});
           }
+          setSettingsSection(focusUpdates ? "updates" : "general");
+          setSettingsSaveError(null);
           setSettingsOpen(true);
         }}
         onCapture={() => void handleCapture()}
@@ -1062,6 +1312,7 @@ function StudioApp() {
         shape={shape}
         hasSelection={Boolean(selectedId)}
         hasPendingCrop={Boolean(pendingCrop)}
+        ocrBusy={ocrModal.loading}
         onColorChange={setColor}
         onSizeChange={setSize}
         onShapeChange={setShape}
@@ -1070,6 +1321,7 @@ function StudioApp() {
         onApplyCrop={() => {
           if (pendingCrop) handleApplyCrop(pendingCrop);
         }}
+        onExtractFullText={() => void runOcrExtraction()}
       />
 
       {gapCount > 0 && (
@@ -1120,6 +1372,7 @@ function StudioApp() {
             onSelectId={setSelectedId}
             onPendingCropChange={setPendingCrop}
             onApplyCrop={handleApplyCrop}
+            onOcrRegion={(region) => void runOcrExtraction(region)}
             onAddAnnotation={(ann: AnnotationItem) =>
               setDoc((prev) => (prev ? addAnnotation(prev, ann) : prev))
             }
@@ -1158,9 +1411,23 @@ function StudioApp() {
         <main className="stage-area">
           <EmptyState
             dragActive={dragActive}
+            captureHotkey={settingsState.capture_hotkey}
+            recentCaptures={recentCaptures}
             onCapture={() => void handleCapture()}
             onOpen={() => void handleOpen()}
             onPaste={() => void handlePaste()}
+            onOpenRecent={(entry) => void handleOpenRecent(entry)}
+            onRevealRecent={(path) => {
+              void revealInFolder(path).catch((err) =>
+                pushToast({
+                  kind: "error",
+                  message: "Couldn't open folder",
+                  subtitle: err instanceof Error ? err.message : String(err),
+                }),
+              );
+            }}
+            onRemoveRecent={(id) => void handleRemoveRecent(id)}
+            onClearRecent={() => void handleClearRecent()}
           />
         </main>
       )}
@@ -1180,18 +1447,48 @@ function StudioApp() {
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
+      <OcrModal
+        state={ocrModal}
+        onClose={() => setOcrModal(EMPTY_OCR_MODAL)}
+        onCopyText={async (text) => {
+          await copyTextToClipboard(text);
+          pushToast({ kind: "success", message: "Copied text to clipboard" });
+        }}
+      />
+
       <SettingsModal
         open={settingsOpen}
         settings={settingsState}
         resolvedDefaultDir={resolvedExportDir}
+        appVersion={appVersion}
+        updateStatus={updateStatus}
+        updateInfo={updateInfo}
+        updateError={updateError}
+        updateProgress={updateProgress}
         saving={savingSettings}
-        onClose={() => setSettingsOpen(false)}
+        saveError={settingsSaveError}
+        initialSection={settingsSection}
+        onClose={() => {
+          setSettingsSaveError(null);
+          setSettingsOpen(false);
+        }}
         onSave={handleSaveSettings}
         onOpenFolder={(dir) => {
           void revealInFolder(dir).catch((err) =>
             pushToast({
               kind: "error",
               message: "Couldn't open folder",
+              subtitle: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }}
+        onCheckUpdates={() => void handleCheckUpdates()}
+        onInstallUpdate={() => void handleInstallUpdate()}
+        onOpenReleases={() => {
+          void openReleasesPage().catch((err) =>
+            pushToast({
+              kind: "error",
+              message: "Couldn't open Releases page",
               subtitle: err instanceof Error ? err.message : String(err),
             }),
           );

@@ -1,4 +1,4 @@
-use crate::capture::{CaptureRegion, LogicalRect, VirtualBounds};
+use crate::capture::{CaptureRegion, HotkeyHandle, LogicalRect, VirtualBounds};
 use crate::settings::AppSettings;
 use crate::stitcher::SeamGap;
 use image::RgbaImage;
@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use tauri::menu::MenuItem;
+use tauri::Wry;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImagePayload {
@@ -56,10 +58,15 @@ pub struct SessionState {
     pub auto_scroll_up: Arc<AtomicBool>,
     pub settings: AppSettings,
     pub settings_path: PathBuf,
+    pub config_dir: PathBuf,
+    pub history_path: PathBuf,
+    pub hotkey_handle: Option<Arc<HotkeyHandle>>,
+    pub tray_capture_item: Option<MenuItem<Wry>>,
 }
 
 impl SessionState {
-    pub fn new(settings_path: PathBuf, settings: AppSettings) -> Self {
+    pub fn new(config_dir: PathBuf, settings_path: PathBuf, settings: AppSettings) -> Self {
+        let history_path = config_dir.join("history.json");
         Self {
             phase: CapturePhase::Idle,
             main_was_visible: false,
@@ -79,6 +86,10 @@ impl SessionState {
             auto_scroll_up: Arc::new(AtomicBool::new(false)),
             settings,
             settings_path,
+            config_dir,
+            history_path,
+            hotkey_handle: None,
+            tray_capture_item: None,
         }
     }
 }

@@ -4,6 +4,7 @@ export type ToolId =
   | "select"
   | "pan"
   | "crop"
+  | "ocr"
   | "blur"
   | "highlight"
   | "text"
@@ -100,7 +101,47 @@ export interface AppSettings {
   stitch_min_confidence: number;
   auto_scroll_speed: AutoScrollSpeed;
   launch_on_startup: boolean;
+  capture_hotkey: string;
+  capture_hotkey_alt: string;
+  check_updates_on_startup: boolean;
 }
+
+export interface OcrExtractResult {
+  text: string;
+  lines: number;
+  chars: number;
+  language: string;
+}
+
+export type RecentCaptureSource = "capture" | "saved" | "opened";
+
+export interface RecentCaptureEntry {
+  id: string;
+  path: string;
+  filename: string;
+  width: number;
+  height: number;
+  used_frames: number;
+  timestamp_ms: number;
+  source: RecentCaptureSource;
+  managed_cache: boolean;
+  thumb_base64: string;
+}
+
+export interface UpdateInfo {
+  version: string;
+  body: string | null;
+  date: string | null;
+}
+
+export type UpdateStatus =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "installing"
+  | "error";
 
 export interface SessionFramesMeta {
   total_frames: number;

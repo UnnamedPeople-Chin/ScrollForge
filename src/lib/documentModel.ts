@@ -517,3 +517,40 @@ export function exportCompositePngBase64(
   }
   return dataUrl.replace(/^data:image\/png;base64,/, "");
 }
+
+export function exportRegionPngBase64(
+  baseImage: HTMLImageElement,
+  doc: DocumentState,
+  region: CropRect,
+): string {
+  const active = getActiveRect(doc);
+  const left = Math.max(active.x, Math.round(Math.min(region.x, region.x + region.w)));
+  const top = Math.max(active.y, Math.round(Math.min(region.y, region.y + region.h)));
+  const right = Math.min(
+    active.x + active.w,
+    Math.round(Math.max(region.x, region.x + region.w)),
+  );
+  const bottom = Math.min(
+    active.y + active.h,
+    Math.round(Math.max(region.y, region.y + region.h)),
+  );
+  const w = right - left;
+  const h = bottom - top;
+  if (w < 4 || h < 4) {
+    throw new Error("Select a larger area (at least 4x4 px) to extract text");
+  }
+
+  const full = renderFullAnnotatedCanvas(baseImage, doc);
+  const slice = document.createElement("canvas");
+  slice.width = w;
+  slice.height = h;
+  const sctx = slice.getContext("2d");
+  if (sctx) {
+    sctx.drawImage(full, left, top, w, h, 0, 0, w, h);
+  }
+  const dataUrl = slice.toDataURL("image/png");
+  if (!dataUrl || dataUrl === "data:,") {
+    throw new Error("Selected region is too large to process");
+  }
+  return dataUrl.replace(/^data:image\/png;base64,/, "");
+}

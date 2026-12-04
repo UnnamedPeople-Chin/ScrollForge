@@ -35,9 +35,37 @@ describe("ScrollForge Studio App", () => {
     fireEvent.click(startupSwitch);
     expect(startupSwitch).toHaveAttribute("aria-checked", "true");
 
+    // Hotkey rebinding in Settings: record Ctrl+Shift+X, cancel with Esc, reset to defaults.
+    const changePrimaryBtn = screen.getByRole("button", { name: "Change primary capture hotkey" });
+    fireEvent.click(changePrimaryBtn);
+    expect(screen.getByText("Press shortcut...")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+
+    fireEvent.click(changePrimaryBtn);
+    fireEvent.keyDown(window, { key: "x", code: "KeyX", ctrlKey: true, shiftKey: true });
+    expect(screen.getByText("Ctrl+Shift+X")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset hotkeys" }));
+    expect(screen.getAllByText("F9").length).toBeGreaterThanOrEqual(2);
+
+    // Updates section controls
+    const startupUpdates = screen.getByRole("switch", { name: "Check for updates on startup" });
+    expect(startupUpdates).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    expect(
+      await screen.findByText(/Automatic updates require the installed ScrollForge desktop app/i),
+    ).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
     expect(await screen.findByText("Settings saved")).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Recent menu opens & closes with Escape
+    fireEvent.click(screen.getByRole("button", { name: "Recent" }));
+    expect(screen.getByRole("menu", { name: "Recent captures" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: ",", ctrlKey: true });
     expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
@@ -93,6 +121,24 @@ describe("ScrollForge Studio App", () => {
       expect(screen.getByRole("menu", { name: "PDF export mode" })).toBeInTheDocument();
       fireEvent.keyDown(document, { key: "Escape" });
       expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+      // Switch to OCR tool via keyboard O, open Extracted Text modal, close via Escape
+      const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+      HTMLCanvasElement.prototype.toDataURL = () => "data:image/png;base64,AAAA";
+      try {
+        fireEvent.keyDown(window, { key: "o" });
+        const extractFullBtn = screen.getByRole("button", { name: /Extract full image/i });
+        expect(extractFullBtn).toBeEnabled();
+        fireEvent.click(extractFullBtn);
+        expect(await screen.findByRole("dialog", { name: "Extracted Text" })).toBeInTheDocument();
+        expect(
+          await screen.findByText(/Windows Native OCR requires the ScrollForge desktop app/i),
+        ).toBeInTheDocument();
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      } finally {
+        HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+      }
 
       // Zoom controls
       fireEvent.click(screen.getByRole("button", { name: "100%" }));

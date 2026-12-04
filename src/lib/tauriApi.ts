@@ -3,10 +3,13 @@ import type {
   CaptureCompletedPayload,
   CaptureProgressPayload,
   ImagePayload,
+  OcrExtractResult,
   PdfMode,
+  RecentCaptureEntry,
   SelectionPayload,
   SelectorBackdropPayload,
   SessionFramesMeta,
+  UpdateInfo,
 } from "../types/studio";
 
 declare global {
@@ -45,6 +48,9 @@ export async function getSettings(): Promise<AppSettings> {
       stitch_min_confidence: 0.78,
       auto_scroll_speed: "normal",
       launch_on_startup: false,
+      capture_hotkey: "F9",
+      capture_hotkey_alt: "Ctrl+Alt+S",
+      check_updates_on_startup: true,
     };
   }
   return tauriInvoke<AppSettings>("get_settings");
@@ -293,4 +299,114 @@ export async function exportCompositePdfDialog(
   });
   if (!path) return null;
   return tauriInvoke<string>("export_composite_pdf", { pngBase64, path, mode });
+}
+
+export async function extractImageText(pngBase64: string): Promise<OcrExtractResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("Windows Native OCR requires the ScrollForge desktop app.");
+  }
+  return tauriInvoke<OcrExtractResult>("extract_image_text", { pngBase64 });
+}
+
+export async function copyTextToClipboard(text: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    throw new Error("Clipboard text copy requires the desktop runtime or secure browser context.");
+  }
+  await tauriInvoke<void>("copy_text_to_clipboard", { text });
+}
+
+export async function getRecentCaptures(): Promise<RecentCaptureEntry[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return tauriInvoke<RecentCaptureEntry[]>("get_recent_captures");
+}
+
+export async function removeRecentCapture(id: string): Promise<RecentCaptureEntry[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return tauriInvoke<RecentCaptureEntry[]>("remove_recent_capture", { id });
+}
+
+export async function clearRecentCaptures(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await tauriInvoke<void>("clear_recent_captures");
+}
+
+export async function getAppVersion(): Promise<string> {
+  if (!isTauriRuntime()) {
+    return "0.4.0";
+  }
+  try {
+    const { getVersion } = await import("@tauri-apps/api/app");
+    return await getVersion();
+  } catch {
+    return "0.4.0";
+  }
+}
+
+export async function openReleasesPage(): Promise<void> {
+  const url = "https://github.com/UnnamedPeople-Chin/ScrollForge/releases";
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await tauriInvoke<void>("open_releases_page");
+}
+
+export interface UpdateCheckHandle {
+  info: UpdateInfo;
+  downloadAndInstall: (onProgress: (percent: number | null) => void) => Promise<void>;
+  close: () => Promise<void>;
+}
+
+export async function checkAppUpdate(): Promise<UpdateCheckHandle | null> {
+  if (!isTauriRuntime()) {
+    throw new Error("Automatic updates require the installed ScrollForge desktop app.");
+  }
+  const { check } = await import("@tauri-apps/plugin-updater");
+  const update = await check({ timeout: 15000 });
+  if (!update) return null;
+
+  return {
+    info: {
+      version: update.version,
+      body: update.body ?? null,
+      date: update.date ?? null,
+    },
+    downloadAndInstall: async (onProgress) => {
+      let downloaded = 0;
+      let total = 0;
+      await update.downloadAndInstall(
+        (ev) => {
+          if (ev.event === "Started") {
+            total = ev.data.contentLength ?? 0;
+            onProgress(total > 0 ? 0 : null);
+          } else if (ev.event === "Progress") {
+            downloaded += ev.data.chunkLength;
+            onProgress(total > 0 ? Math.min(100, Math.round((downloaded * 100) / total)) : null);
+          } else if (ev.event === "Finished") {
+            onProgress(100);
+          }
+        },
+        { restartAfterInstall: true },
+      );
+      try {
+        const { relaunch } = await import("@tauri-apps/plugin-process");
+        await relaunch();
+      } catch {
+        // On Windows NSIS installs, the installer restarts/exits automatically.
+      }
+    },
+    close: async () => {
+      await update.close().catch(() => {});
+    },
+  };
 }

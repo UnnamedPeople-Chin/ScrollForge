@@ -50,7 +50,68 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Build Tauri Windows installers
-        run: npm run tauri build
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+            npm run tauri build -- --config src-tauri/tauri.updater.conf.json
+          } else {
+            npm run tauri build
+          }
+
+      - name: Generate updater latest.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            Write-Host "No TAURI_SIGNING_PRIVATE_KEY configured; skipping latest.json"
+            exit 0
+          }
+          $tag = $env:GITHUB_REF_NAME
+          $ver = $tag.TrimStart('v')
+          $repo = $env:GITHUB_REPOSITORY
+          $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $baseUrl = "https://github.com/$repo/releases/download/$tag"
+
+          $nsisExe = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $nsisSig = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe.sig" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $msiFile = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $msiSig = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi.sig" -ErrorAction SilentlyContinue | Select-Object -First 1
+
+          $platforms = [ordered]@{}
+          if ($nsisExe -and $nsisSig) {
+            $sig = (Get-Content -Raw $nsisSig.FullName).Trim()
+            $url = "$baseUrl/$([uri]::EscapeDataString($nsisExe.Name))"
+            $platforms["windows-x86_64"] = @{ signature = $sig; url = $url }
+            $platforms["windows-x86_64-nsis"] = @{ signature = $sig; url = $url }
+          }
+          if ($msiFile -and $msiSig) {
+            $sig = (Get-Content -Raw $msiSig.FullName).Trim()
+            $url = "$baseUrl/$([uri]::EscapeDataString($msiFile.Name))"
+            if (-not $platforms.Contains("windows-x86_64")) {
+              $platforms["windows-x86_64"] = @{ signature = $sig; url = $url }
+            }
+            $platforms["windows-x86_64-msi"] = @{ signature = $sig; url = $url }
+          }
+
+          $manifest = [ordered]@{
+            version   = $ver
+            notes     = "Release $tag"
+            pub_date  = $pubDate
+            platforms = $platforms
+          }
+          $bundleDir = (Resolve-Path "src-tauri/target/release/bundle").Path
+          $manifestPath = Join-Path $bundleDir "latest.json"
+          $json = $manifest | ConvertTo-Json -Depth 5
+          [System.IO.File]::WriteAllText(
+            $manifestPath,
+            $json,
+            (New-Object System.Text.UTF8Encoding($false))
+          )
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
@@ -58,7 +119,10 @@ jobs:
           name: scrollforge-windows-x64
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.sig
             src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/msi/*.sig
+            src-tauri/target/release/bundle/latest.json
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -67,4 +131,7 @@ jobs:
           generate_release_notes: true
           files: |
             src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.sig
             src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/msi/*.sig
+            src-tauri/target/release/bundle/latest.json

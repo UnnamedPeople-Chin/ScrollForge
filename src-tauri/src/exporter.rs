@@ -93,6 +93,12 @@ pub fn save_all_session(
     Ok(saved)
 }
 
+pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+    let mut cb = Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?;
+    cb.set_text(text.to_string())
+        .map_err(|e| format!("Failed to copy text to clipboard: {e}"))
+}
+
 pub fn copy_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
     let rgba = decode_png_to_rgba(png_bytes)?;
     let (w, h) = rgba.dimensions();

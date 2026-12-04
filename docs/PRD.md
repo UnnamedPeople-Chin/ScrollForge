@@ -16,8 +16,8 @@ Pengguna Windows sering kesulitan menangkap konten layar yang panjang (seperti h
 
 1. **Capture Engine:** Seleksi area layar multi-monitor (`F9`), mendukung mode **Manual Scroll** (user scroll sendiri, aplikasi otomatis menangkap saat stabil) dan **Auto Scroll** (simulasi input wheel otomatis), dengan eksklusi overlay HUD dari capture (`WDA_EXCLUDEFROMCAPTURE`). Mendukung juga Open Image dan Paste Clipboard.
 2. **Auto-Stitching & Seam Review:** Algoritma *template matching* untuk mendeteksi overlap vertikal antar frame (mengecualikan area scrollbar), menghapus duplikasi sticky header/footer, menyatukan frame menjadi satu kanvas kontinu, serta menandai *scroll gap* untuk ditinjau di mode **Seams**.
-3. **Annotation Editor (Non-Destruktif):** Alat `Select` (pindah/hapus), `Pan`, `Crop`, `Blur/Pixelate`, `Highlight`, `Text`, `Pen`, `Eraser`, dan `Shapes` (`Rectangle`, `Ellipse`, `Arrow`, `Line`) lengkap dengan riwayat `Undo`/`Redo`, kontrol zoom, serta toggle tema **Dark / Light**.
-4. **Export Service:** Ekspor ke `PNG`/`JPG`/`WebP`, simpan seluruh raw frame (`Save All`), salin ke Clipboard, dan ekspor PDF dalam dua mode (*Continuous* 1 halaman panjang dan *Paginated A4*).
+3. **Annotation Editor & OCR (Non-Destruktif):** Alat `Select` (pindah/hapus), `Pan`, `Crop`, `Extract Text (OCR)` lokal via `Windows.Media.Ocr`, `Blur/Pixelate`, `Highlight`, `Text`, `Pen`, `Eraser`, dan `Shapes` (`Rectangle`, `Ellipse`, `Arrow`, `Line`) lengkap dengan riwayat `Undo`/`Redo`, kontrol zoom, serta toggle tema **Dark / Light**.
+4. **Export, History & Update Service:** Ekspor ke `PNG`/`JPG`/`WebP`, simpan seluruh raw frame (`Save All`), salin ke Clipboard, pin always-on-top, ekspor PDF dalam dua mode (*Continuous* 1 halaman panjang dan *Paginated A4*), riwayat tangkapan terakhir (*Recent Captures*), rebinding hotkey global, dan pembaruan aplikasi otomatis dari GitHub Releases (`tauri-plugin-updater`).
 
 ```mermaid
 graph TD
@@ -43,14 +43,15 @@ graph TD
 - Penghapusan elemen statis (header/footer) berdasarkan perbandingan pixel antar frame.
 - Editor mendukung anotasi non-destruktif dalam satu daftar datar dengan z-order (tanpa manajemen layer kompleks seperti grouping/blend modes).
 - Ekspor PDF dalam dua mode: *Continuous* (satu halaman panjang) dan *Paginated* (A4 standar), berbasis gambar.
-- Penyimpanan konfigurasi aplikasi (tema Dark/Light, preferensi ekspor) dalam format JSON lokal.
+- Pengenalan teks offline lokal pada tangkapan layar maupun area pilihan menggunakan `Windows.Media.Ocr` bawaan Windows (tanpa API cloud eksternal).
+- Penyimpanan konfigurasi aplikasi (tema Dark/Light, folder ekspor default, kecepatan auto-scroll, hotkey global custom, dan preferensi cek pembaruan) serta riwayat tangkapan terakhir dalam format JSON lokal.
+- Pembaruan aplikasi bertanda tangan kriptografis melalui GitHub Releases (`tauri-plugin-updater`).
 - Dukungan multi-monitor untuk seleksi area awal.
 
 ## 5. Apa yang Tidak Dibuat (Non-Goals)
 
-- **Cloud Sync & Collaboration:** Tidak ada akun pengguna, sinkronisasi cloud, atau fitur berbagi link.
-- **OCR & Text Extraction:** Tidak melakukan pengenalan teks dari gambar hasil stitching.
-- **Video/GIF Export:** Fokus hanya pada output gambar statis dan dokumen PDF.
+- **Cloud Sync & Collaboration:** Tidak ada akun pengguna, sinkronisasi cloud, cloud AI OCR, atau fitur berbagi link.
+- **Video/GIF Export:** Fokus hanya pada output gambar statis, ekstraksi teks lokal, dan dokumen PDF.
 - **Advanced Image Editing:** Tidak ada filter warna tingkat lanjut, masking kompleks, atau integrasi plugin pihak ketiga.
 - **Cross-Platform Support:** macOS dan Linux tidak didukung pada fase ini.
 - **Real-time Streaming Capture:** Tidak ada fitur merekam video layar sambil scrolling.

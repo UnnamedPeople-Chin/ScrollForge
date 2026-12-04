@@ -2,8 +2,131 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
+pub const HOTKEY_MOD_ALT: u32 = 0x0001;
+pub const HOTKEY_MOD_CONTROL: u32 = 0x0002;
+pub const HOTKEY_MOD_SHIFT: u32 = 0x0004;
+pub const HOTKEY_MOD_WIN: u32 = 0x0008;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedHotkey {
+    pub modifiers: u32,
+    pub vk: u32,
+    pub canonical: String,
+}
+
+pub fn parse_hotkey_spec(raw: &str) -> Result<ParsedHotkey, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Hotkey cannot be empty".to_string());
+    }
+
+    let mut mods = 0u32;
+    let mut key: Option<(u32, String, bool)> = None;
+
+    for part in trimmed.split('+') {
+        let tok = part.trim();
+        if tok.is_empty() {
+            return Err("Invalid hotkey format: empty key segment".to_string());
+        }
+        let lower = tok.to_ascii_lowercase();
+        match lower.as_str() {
+            "ctrl" | "control" => mods |= HOTKEY_MOD_CONTROL,
+            "alt" => mods |= HOTKEY_MOD_ALT,
+            "shift" => mods |= HOTKEY_MOD_SHIFT,
+            "win" | "super" | "meta" | "cmd" => mods |= HOTKEY_MOD_WIN,
+            _ => {
+                if key.is_some() {
+                    return Err("Hotkey may only include one main trigger key".to_string());
+                }
+                let mapped = map_key_token(&lower, tok)?;
+                key = Some(mapped);
+            }
+        }
+    }
+
+    let (vk, key_name, requires_modifier) =
+        key.ok_or_else(|| "Include a trigger key along with modifier keys".to_string())?;
+
+    if requires_modifier && (mods & (HOTKEY_MOD_CONTROL | HOTKEY_MOD_ALT | HOTKEY_MOD_WIN)) == 0 {
+        return Err(format!("Include Ctrl, Alt, or Win with '{key_name}'"));
+    }
+
+    let mut canonical_parts = Vec::new();
+    if (mods & HOTKEY_MOD_CONTROL) != 0 {
+        canonical_parts.push("Ctrl".to_string());
+    }
+    if (mods & HOTKEY_MOD_ALT) != 0 {
+        canonical_parts.push("Alt".to_string());
+    }
+    if (mods & HOTKEY_MOD_SHIFT) != 0 {
+        canonical_parts.push("Shift".to_string());
+    }
+    if (mods & HOTKEY_MOD_WIN) != 0 {
+        canonical_parts.push("Win".to_string());
+    }
+    canonical_parts.push(key_name);
+
+    Ok(ParsedHotkey {
+        modifiers: mods,
+        vk,
+        canonical: canonical_parts.join("+"),
+    })
+}
+
+fn map_key_token(lower: &str, original: &str) -> Result<(u32, String, bool), String> {
+    if let Some(num_str) = lower.strip_prefix('f') {
+        if let Ok(n) = num_str.parse::<u32>() {
+            if (1..=12).contains(&n) {
+                if n == 10 {
+                    return Err("F10 is reserved for Finish & Stitch".to_string());
+                }
+                return Ok((0x70 + (n - 1), format!("F{n}"), false));
+            }
+        }
+    }
+
+    match lower {
+        "esc" | "escape" => return Err("Escape is reserved for canceling capture".to_string()),
+        "printscreen" | "prtsc" | "prntscrn" | "snapshot" => {
+            return Ok((0x2C, "PrintScreen".to_string(), false))
+        }
+        "pause" | "break" => return Ok((0x13, "Pause".to_string(), false)),
+        "insert" | "ins" => return Ok((0x2D, "Insert".to_string(), true)),
+        "delete" | "del" => return Ok((0x2E, "Delete".to_string(), true)),
+        "home" => return Ok((0x24, "Home".to_string(), true)),
+        "end" => return Ok((0x23, "End".to_string(), true)),
+        "pageup" | "pgup" => return Ok((0x21, "PageUp".to_string(), true)),
+        "pagedown" | "pgdn" => return Ok((0x22, "PageDown".to_string(), true)),
+        "space" | "spacebar" => return Ok((0x20, "Space".to_string(), true)),
+        _ => {}
+    }
+
+    if lower.len() == 1 {
+        if let Some(ch) = lower.chars().next() {
+            let up = ch.to_ascii_uppercase();
+            if up.is_ascii_uppercase() || up.is_ascii_digit() {
+                return Ok((u32::from(up), up.to_string(), true));
+            }
+        }
+    }
+
+    Err(format!("Unsupported hotkey key: '{original}'"))
+}
+
 fn default_auto_scroll_speed() -> String {
     "normal".to_string()
+}
+
+fn default_capture_hotkey() -> String {
+    "F9".to_string()
+}
+
+fn default_capture_hotkey_alt() -> String {
+    "Ctrl+Alt+S".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -15,6 +138,12 @@ pub struct AppSettings {
     pub auto_scroll_speed: String,
     #[serde(default)]
     pub launch_on_startup: bool,
+    #[serde(default = "default_capture_hotkey")]
+    pub capture_hotkey: String,
+    #[serde(default = "default_capture_hotkey_alt")]
+    pub capture_hotkey_alt: String,
+    #[serde(default = "default_true")]
+    pub check_updates_on_startup: bool,
 }
 
 impl Default for AppSettings {
@@ -25,6 +154,9 @@ impl Default for AppSettings {
             stitch_min_confidence: 0.78,
             auto_scroll_speed: default_auto_scroll_speed(),
             launch_on_startup: false,
+            capture_hotkey: default_capture_hotkey(),
+            capture_hotkey_alt: default_capture_hotkey_alt(),
+            check_updates_on_startup: true,
         }
     }
 }
@@ -38,7 +170,32 @@ impl AppSettings {
         if !matches!(self.auto_scroll_speed.as_str(), "slow" | "normal" | "fast") {
             self.auto_scroll_speed = default_auto_scroll_speed();
         }
+        self.capture_hotkey = parse_hotkey_spec(&self.capture_hotkey)
+            .map(|p| p.canonical)
+            .unwrap_or_else(|_| default_capture_hotkey());
+
+        let alt_trimmed = self.capture_hotkey_alt.trim();
+        if alt_trimmed.is_empty() {
+            self.capture_hotkey_alt = String::new();
+        } else {
+            let parsed_alt = parse_hotkey_spec(alt_trimmed)
+                .map(|p| p.canonical)
+                .unwrap_or_else(|_| default_capture_hotkey_alt());
+            self.capture_hotkey_alt = if parsed_alt == self.capture_hotkey {
+                String::new()
+            } else {
+                parsed_alt
+            };
+        }
         self
+    }
+}
+
+pub fn format_hotkey_hint(settings: &AppSettings) -> String {
+    if settings.capture_hotkey_alt.trim().is_empty() {
+        settings.capture_hotkey.clone()
+    } else {
+        format!("{} / {}", settings.capture_hotkey, settings.capture_hotkey_alt)
     }
 }
 
@@ -117,6 +274,9 @@ mod tests {
             stitch_min_confidence: 0.85,
             auto_scroll_speed: "fast".to_string(),
             launch_on_startup: true,
+            capture_hotkey: "Ctrl+Shift+X".to_string(),
+            capture_hotkey_alt: "F8".to_string(),
+            check_updates_on_startup: false,
         };
         assert!(save_settings(&path, &input).is_ok());
         let loaded = load_settings(&path);
@@ -144,13 +304,44 @@ mod tests {
         assert_eq!(loaded.theme, "light");
         assert_eq!(loaded.auto_scroll_speed, "normal");
         assert!(!loaded.launch_on_startup);
+        assert_eq!(loaded.capture_hotkey, "F9");
+        assert_eq!(loaded.capture_hotkey_alt, "Ctrl+Alt+S");
+        assert!(loaded.check_updates_on_startup);
         let _ = fs::remove_file(&path);
 
         let bad_speed = AppSettings {
             auto_scroll_speed: "turbo".to_string(),
+            capture_hotkey: "invalid_key".to_string(),
+            capture_hotkey_alt: "F9".to_string(),
             ..AppSettings::default()
         }
         .normalized();
         assert_eq!(bad_speed.auto_scroll_speed, "normal");
+        assert_eq!(bad_speed.capture_hotkey, "F9");
+        assert_eq!(bad_speed.capture_hotkey_alt, "");
+    }
+
+    #[test]
+    fn parse_hotkey_spec_validates_and_canonicalizes() {
+        let f9 = parse_hotkey_spec("f9").expect("F9 valid");
+        assert_eq!(f9.canonical, "F9");
+        assert_eq!(f9.vk, 0x78);
+
+        let combo = parse_hotkey_spec("shift+alt+ctrl+s").expect("combo valid");
+        assert_eq!(combo.canonical, "Ctrl+Alt+Shift+S");
+        assert_eq!(
+            combo.modifiers,
+            HOTKEY_MOD_CONTROL | HOTKEY_MOD_ALT | HOTKEY_MOD_SHIFT
+        );
+        assert_eq!(combo.vk, u32::from(b'S'));
+
+        let prt = parse_hotkey_spec("Ctrl+PrintScreen").expect("PrintScreen valid");
+        assert_eq!(prt.canonical, "Ctrl+PrintScreen");
+
+        assert!(parse_hotkey_spec("F10").is_err(), "F10 reserved");
+        assert!(parse_hotkey_spec("Ctrl+Escape").is_err(), "Esc reserved");
+        assert!(parse_hotkey_spec("K").is_err(), "letter alone rejected");
+        assert!(parse_hotkey_spec("Shift+K").is_err(), "shift+letter alone rejected");
+        assert!(parse_hotkey_spec("Ctrl+").is_err(), "trailing plus rejected");
     }
 }

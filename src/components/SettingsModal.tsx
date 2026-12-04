@@ -1,16 +1,32 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { formatHotkeyFromEvent } from "../lib/hotkeys";
 import { Icon } from "../lib/icons";
 import { isTauriRuntime, pickExportDirDialog } from "../lib/tauriApi";
-import type { AppSettings, AutoScrollSpeed } from "../types/studio";
+import type {
+  AppSettings,
+  AutoScrollSpeed,
+  UpdateInfo,
+  UpdateStatus,
+} from "../types/studio";
 
 interface SettingsModalProps {
   open: boolean;
   settings: AppSettings;
   resolvedDefaultDir: string | null;
+  appVersion: string;
+  updateStatus: UpdateStatus;
+  updateInfo: UpdateInfo | null;
+  updateError: string | null;
+  updateProgress: number | null;
   saving?: boolean;
+  saveError?: string | null;
+  initialSection?: "general" | "updates";
   onClose: () => void;
   onSave: (next: AppSettings) => Promise<void> | void;
   onOpenFolder: (dir: string) => void;
+  onCheckUpdates: () => void;
+  onInstallUpdate: () => void;
+  onOpenReleases: () => void;
 }
 
 const SPEED_OPTIONS: Array<{ value: AutoScrollSpeed; label: string }> = [
@@ -23,22 +39,77 @@ export function SettingsModal({
   open,
   settings,
   resolvedDefaultDir,
+  appVersion,
+  updateStatus,
+  updateInfo,
+  updateError,
+  updateProgress,
   saving = false,
+  saveError = null,
+  initialSection = "general",
   onClose,
   onSave,
   onOpenFolder,
+  onCheckUpdates,
+  onInstallUpdate,
+  onOpenReleases,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
+  const [recordingTarget, setRecordingTarget] = useState<"primary" | "secondary" | null>(null);
+  const [hotkeyError, setHotkeyError] = useState<string | null>(null);
+  const updatesRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
       setDraft(settings);
+      setRecordingTarget(null);
+      setHotkeyError(null);
     }
   }, [open, settings]);
 
   useEffect(() => {
+    if (open && initialSection === "updates" && updatesRef.current) {
+      updatesRef.current.scrollIntoView({ block: "nearest" });
+    }
+  }, [open, initialSection]);
+
+  useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      if (recordingTarget) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          setRecordingTarget(null);
+          setHotkeyError(null);
+          return;
+        }
+        const parsed = formatHotkeyFromEvent(e);
+        if (!parsed) {
+          return;
+        }
+        if (!parsed.ok) {
+          setHotkeyError(parsed.error);
+          return;
+        }
+        if (recordingTarget === "primary") {
+          if (draft.capture_hotkey_alt.toLowerCase() === parsed.spec.toLowerCase()) {
+            setHotkeyError("Primary and secondary capture hotkeys must differ.");
+            return;
+          }
+          setDraft((prev) => ({ ...prev, capture_hotkey: parsed.spec }));
+        } else {
+          if (draft.capture_hotkey.toLowerCase() === parsed.spec.toLowerCase()) {
+            setHotkeyError("Secondary hotkey must differ from primary hotkey.");
+            return;
+          }
+          setDraft((prev) => ({ ...prev, capture_hotkey_alt: parsed.spec }));
+        }
+        setRecordingTarget(null);
+        setHotkeyError(null);
+        return;
+      }
+
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -47,7 +118,7 @@ export function SettingsModal({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, onClose]);
+  }, [draft.capture_hotkey, draft.capture_hotkey_alt, onClose, open, recordingTarget]);
 
   if (!open) return null;
 
@@ -64,6 +135,12 @@ export function SettingsModal({
       setDraft((prev) => ({ ...prev, default_export_dir: picked }));
     }
   };
+
+  const displayHotkeyError = hotkeyError ?? saveError;
+  const isUpdateBusy =
+    updateStatus === "checking" ||
+    updateStatus === "downloading" ||
+    updateStatus === "installing";
 
   return (
     <div
@@ -200,15 +277,75 @@ export function SettingsModal({
           </div>
 
           <div className="setting-group">
-            <div className="setting-label">Capture hotkeys</div>
+            <div className="setting-row">
+              <div className="setting-label">Capture hotkeys</div>
+              <button
+                type="button"
+                className="opt-btn sm"
+                disabled={saving}
+                onClick={() => {
+                  setRecordingTarget(null);
+                  setHotkeyError(null);
+                  setDraft((prev) => ({
+                    ...prev,
+                    capture_hotkey: "F9",
+                    capture_hotkey_alt: "Ctrl+Alt+S",
+                  }));
+                }}
+              >
+                Reset hotkeys
+              </button>
+            </div>
             <div className="shortcut-grid">
               <div className="shortcut-item">
-                <span>Region / scroll capture</span>
-                <span className="flex items-center gap-1">
-                  <kbd className="kbd">F9</kbd>
-                  <kbd className="kbd">Ctrl+Alt+S</kbd>
+                <span>Primary capture</span>
+                <span className="flex items-center gap-1.5">
+                  <kbd className="kbd">{draft.capture_hotkey}</kbd>
+                  <button
+                    type="button"
+                    aria-label="Change primary capture hotkey"
+                    className={`opt-btn sm ${recordingTarget === "primary" ? "pri" : ""}`}
+                    onClick={() => {
+                      setHotkeyError(null);
+                      setRecordingTarget((cur) => (cur === "primary" ? null : "primary"));
+                    }}
+                  >
+                    {recordingTarget === "primary" ? "Press shortcut..." : "Change"}
+                  </button>
                 </span>
               </div>
+
+              <div className="shortcut-item">
+                <span>Secondary capture</span>
+                <span className="flex items-center gap-1.5">
+                  <kbd className="kbd">{draft.capture_hotkey_alt || "Disabled"}</kbd>
+                  <button
+                    type="button"
+                    aria-label="Change secondary capture hotkey"
+                    className={`opt-btn sm ${recordingTarget === "secondary" ? "pri" : ""}`}
+                    onClick={() => {
+                      setHotkeyError(null);
+                      setRecordingTarget((cur) => (cur === "secondary" ? null : "secondary"));
+                    }}
+                  >
+                    {recordingTarget === "secondary" ? "Press shortcut..." : "Change"}
+                  </button>
+                  <button
+                    type="button"
+                    className="opt-btn sm"
+                    aria-label="Clear secondary capture hotkey"
+                    disabled={!draft.capture_hotkey_alt}
+                    onClick={() => {
+                      setRecordingTarget(null);
+                      setHotkeyError(null);
+                      setDraft((prev) => ({ ...prev, capture_hotkey_alt: "" }));
+                    }}
+                  >
+                    Clear
+                  </button>
+                </span>
+              </div>
+
               <div className="shortcut-item">
                 <span>Finish &amp; stitch</span>
                 <kbd className="kbd">F10</kbd>
@@ -217,6 +354,97 @@ export function SettingsModal({
                 <span>Cancel active capture</span>
                 <kbd className="kbd">Esc x2</kbd>
               </div>
+            </div>
+            {displayHotkeyError && (
+              <div className="setting-error" role="alert">
+                {displayHotkeyError}
+              </div>
+            )}
+          </div>
+
+          <div className="setting-group" ref={updatesRef}>
+            <div className="setting-row">
+              <div>
+                <div className="setting-label">Check for updates on startup</div>
+                <div className="setting-desc">Check GitHub Releases quietly when Studio opens</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draft.check_updates_on_startup}
+                aria-label="Check for updates on startup"
+                className={`switch-btn ${draft.check_updates_on_startup ? "on" : ""}`}
+                onClick={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    check_updates_on_startup: !prev.check_updates_on_startup,
+                  }))
+                }
+              >
+                <span className="switch-knob" />
+              </button>
+            </div>
+
+            <div className="update-box">
+              <div className="update-row">
+                <div className="min-w-0 flex-1">
+                  <div className="setting-label mono">ScrollForge v{appVersion}</div>
+                  <div className="setting-desc">
+                    {updateStatus === "checking" && "Checking GitHub Releases..."}
+                    {updateStatus === "up-to-date" && "You are running the latest version."}
+                    {updateStatus === "available" &&
+                      updateInfo &&
+                      `Update v${updateInfo.version} is ready to install.`}
+                    {updateStatus === "downloading" &&
+                      `Downloading update${updateProgress !== null ? `: ${updateProgress}%` : "..."}`}
+                    {updateStatus === "installing" && "Launching installer..."}
+                    {updateStatus === "error" && (updateError || "Could not check for updates.")}
+                    {updateStatus === "idle" && "Install signed updates directly from GitHub Releases."}
+                  </div>
+                </div>
+                <div className="flex flex-none items-center gap-1.5">
+                  <button
+                    type="button"
+                    className="opt-btn sm"
+                    disabled={isUpdateBusy}
+                    onClick={onCheckUpdates}
+                  >
+                    {updateStatus === "checking" ? "Checking..." : "Check for updates"}
+                  </button>
+                  {updateStatus === "available" && (
+                    <button
+                      type="button"
+                      className="opt-btn sm pri"
+                      onClick={onInstallUpdate}
+                    >
+                      <Icon name="download" size={13} />
+                      <span>Download &amp; install</span>
+                    </button>
+                  )}
+                  {updateStatus === "error" && (
+                    <button
+                      type="button"
+                      className="opt-btn sm"
+                      onClick={onOpenReleases}
+                    >
+                      Open Releases
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {updateStatus === "downloading" && (
+                <div className="update-progress" aria-label="Download progress">
+                  <div
+                    className="update-progress-fill"
+                    style={{ width: `${updateProgress ?? 25}%` }}
+                  />
+                </div>
+              )}
+
+              {updateStatus === "available" && updateInfo?.body && (
+                <div className="update-notes">{updateInfo.body}</div>
+              )}
             </div>
           </div>
         </div>

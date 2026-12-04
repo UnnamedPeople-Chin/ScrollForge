@@ -4,6 +4,7 @@ export type IconName =
   | "select"
   | "pan"
   | "crop"
+  | "ocr"
   | "blur"
   | "highlight"
   | "text"
@@ -31,6 +32,10 @@ export type IconName =
   | "close"
   | "trash"
   | "reset"
+  | "history"
+  | "download"
+  | "folder"
+  | "check"
   | "Rectangle"
   | "Ellipse"
   | "Arrow"
@@ -40,6 +45,7 @@ const PATHS: Record<IconName, string> = {
   select: "M4 4l16 6.5-6.5 1.6-1.6 6.5z",
   pan: "M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.3l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15",
   crop: "M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2",
+  ocr: "M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 9h10M7 13h7M7 17h5",
   blur: "M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z",
   highlight: "m9 11-6 6v3h9l3-3M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4",
   text: "M4 7V4h16v3M9 20h6M12 4v16",
@@ -67,6 +73,10 @@ const PATHS: Record<IconName, string> = {
   close: "M18 6 6 18M6 6l12 12",
   trash: "M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
   reset: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5",
+  history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2",
+  download: "M12 3v12M7 11l5 5 5-5M5 21h14",
+  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  check: "m5 12 5 5L20 7",
   Rectangle: "M4 6h16v12H4z",
   Ellipse: "M12 5c4.7 0 8 3 8 7s-3.3 7-8 7-8-3-8-7 3.3-7 8-7z",
   Arrow: "M5 19L19 5M9 5h10v10",

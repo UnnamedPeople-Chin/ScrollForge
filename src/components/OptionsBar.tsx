@@ -16,6 +16,7 @@ const TOOL_LABELS: Record<ToolId, string> = {
   select: "Select",
   pan: "Pan",
   crop: "Crop",
+  ocr: "Extract Text",
   blur: "Blur",
   highlight: "Highlight",
   text: "Text",
@@ -34,12 +35,14 @@ interface OptionsBarProps {
   shape: ShapeKind;
   hasSelection: boolean;
   hasPendingCrop: boolean;
+  ocrBusy?: boolean;
   onColorChange: (color: string) => void;
   onSizeChange: (size: number) => void;
   onShapeChange: (shape: ShapeKind) => void;
   onDeleteSelected: () => void;
   onCancelCrop: () => void;
   onApplyCrop: () => void;
+  onExtractFullText?: () => void;
 }
 
 export function OptionsBar({
@@ -50,12 +53,14 @@ export function OptionsBar({
   shape,
   hasSelection,
   hasPendingCrop,
+  ocrBusy = false,
   onColorChange,
   onSizeChange,
   onShapeChange,
   onDeleteSelected,
   onCancelCrop,
   onApplyCrop,
+  onExtractFullText,
 }: OptionsBarProps) {
   const showSwatches = ["highlight", "text", "pen", "shapes"].includes(tool);
   const showStepper = ["highlight", "text", "pen", "shapes", "blur"].includes(tool);
@@ -164,6 +169,11 @@ export function OptionsBar({
                 : "Drag across canvas to define the crop bounds"}
             </span>
           )}
+          {tool === "ocr" && (
+            <span className="hint">
+              Drag an area to copy its text, or extract text from the full image
+            </span>
+          )}
           {tool === "eraser" && (
             <span className="hint">Click or drag across annotations to remove them</span>
           )}
@@ -195,6 +205,20 @@ export function OptionsBar({
                 </kbd>
               </button>
             </>
+          )}
+          {tool === "ocr" && onExtractFullText && (
+            <button
+              type="button"
+              className="opt-btn pri"
+              disabled={ocrBusy}
+              onClick={onExtractFullText}
+            >
+              <Icon name="ocr" size={14} />
+              <span>{ocrBusy ? "Extracting..." : "Extract full image"}</span>
+              <kbd className="kbd kbd-onacc" aria-hidden="true">
+                Ctrl+Shift+T
+              </kbd>
+            </button>
           )}
         </>
       )}

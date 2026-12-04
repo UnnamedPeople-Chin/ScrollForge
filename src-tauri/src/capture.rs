@@ -1,5 +1,12 @@
+use crate::settings::ParsedHotkey;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy)]
+pub struct HotkeyRegistrationResult {
+    pub primary_ok: bool,
+    pub secondary_ok: bool,
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct LogicalRect {
@@ -62,7 +69,7 @@ mod platform {
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::thread;
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
     };
@@ -72,16 +79,17 @@ mod platform {
         SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
         HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
     };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, RegisterHotKey, SendInput, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE,
-        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_F9,
+        GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
+        INPUT_0, INPUT_MOUSE, MOD_NOREPEAT, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics,
-        GetWindowDisplayAffinity, SetCursorPos, SetWindowDisplayAffinity, MSG, SM_CXVIRTUALSCREEN,
-        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WINDOW_DISPLAY_AFFINITY,
-        WM_HOTKEY,
+        GetWindowDisplayAffinity, PeekMessageW, PostThreadMessageW, SetCursorPos,
+        SetWindowDisplayAffinity, MSG, PM_NOREMOVE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WINDOW_DISPLAY_AFFINITY, WM_APP, WM_HOTKEY,
     };
 
     struct ScreenDcGuard(HDC);
@@ -348,40 +356,160 @@ mod platform {
         unsafe { GetForegroundWindow().0 as isize }
     }
 
-    pub fn spawn_global_hotkey_listener<F, S>(on_capture: F, on_status: S)
+    const WM_REBIND_HOTKEYS: u32 = WM_APP + 1;
+
+    struct RebindRequest {
+        primary: Option<ParsedHotkey>,
+        secondary: Option<ParsedHotkey>,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    }
+
+    pub struct HotkeyHandle {
+        thread_id: u32,
+        tx: std::sync::Mutex<std::sync::mpsc::Sender<RebindRequest>>,
+    }
+
+    impl HotkeyHandle {
+        pub fn rebind(
+            &self,
+            primary: Option<ParsedHotkey>,
+            secondary: Option<ParsedHotkey>,
+        ) -> Result<(), String> {
+            if self.thread_id == 0 {
+                return Err("Global hotkey listener did not initialize".to_string());
+            }
+            let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+            {
+                let guard = self
+                    .tx
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard
+                    .send(RebindRequest {
+                        primary,
+                        secondary,
+                        reply: reply_tx,
+                    })
+                    .map_err(|_| "Global hotkey listener is not running".to_string())?;
+            }
+            unsafe {
+                PostThreadMessageW(
+                    self.thread_id,
+                    WM_REBIND_HOTKEYS,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+                .map_err(|_| "Failed to notify hotkey listener".to_string())?;
+            }
+            reply_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .map_err(|_| "Timed out while updating global hotkeys".to_string())?
+        }
+    }
+
+    unsafe fn register_hotkey_slot(id: i32, hk: Option<&ParsedHotkey>) -> Result<(), String> {
+        let Some(hk) = hk else {
+            return Ok(());
+        };
+        RegisterHotKey(
+            HWND::default(),
+            id,
+            HOT_KEY_MODIFIERS(hk.modifiers | MOD_NOREPEAT.0),
+            hk.vk,
+        )
+        .map_err(|_| {
+            format!(
+                "Hotkey '{}' is already registered by another app.",
+                hk.canonical
+            )
+        })
+    }
+
+    pub fn spawn_global_hotkey_listener<F, S>(
+        initial_primary: Option<ParsedHotkey>,
+        initial_secondary: Option<ParsedHotkey>,
+        on_capture: F,
+        on_status: S,
+    ) -> HotkeyHandle
     where
         F: Fn() + Send + 'static,
-        S: FnOnce(bool) + Send + 'static,
+        S: FnOnce(HotkeyRegistrationResult) + Send + 'static,
     {
+        let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+        let (req_tx, req_rx) = std::sync::mpsc::channel::<RebindRequest>();
+
         thread::spawn(move || unsafe {
-            let ctrl_alt_s_ok = RegisterHotKey(
-                HWND::default(),
-                1,
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                0x53, // S
-            )
-            .is_ok();
-            if !ctrl_alt_s_ok {
-                eprintln!("ScrollForge: failed to register global hotkey Ctrl+Alt+S");
-            }
-            let f9_ok = RegisterHotKey(
-                HWND::default(),
-                2,
-                HOT_KEY_MODIFIERS(MOD_NOREPEAT.0),
-                u32::from(VK_F9.0),
-            )
-            .is_ok();
-            if !f9_ok {
-                eprintln!("ScrollForge: failed to register global hotkey F9");
-            }
-            on_status(ctrl_alt_s_ok);
+            let mut peek = MSG::default();
+            let _ = PeekMessageW(&mut peek, HWND::default(), 0, 0, PM_NOREMOVE);
+            let tid = GetCurrentThreadId();
+            let _ = tid_tx.send(tid);
+
+            let mut current_primary = initial_primary;
+            let mut current_secondary = initial_secondary;
+
+            let primary_ok = if current_primary.is_some() {
+                let ok = register_hotkey_slot(1, current_primary.as_ref()).is_ok();
+                if !ok {
+                    eprintln!("ScrollForge: failed to register primary global hotkey");
+                    current_primary = None;
+                }
+                ok
+            } else {
+                true
+            };
+
+            let secondary_ok = if current_secondary.is_some() {
+                let ok = register_hotkey_slot(2, current_secondary.as_ref()).is_ok();
+                if !ok {
+                    eprintln!("ScrollForge: failed to register secondary global hotkey");
+                    current_secondary = None;
+                }
+                ok
+            } else {
+                true
+            };
+
+            on_status(HotkeyRegistrationResult {
+                primary_ok,
+                secondary_ok,
+            });
+
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
                 if msg.message == WM_HOTKEY {
                     on_capture();
+                } else if msg.message == WM_REBIND_HOTKEYS {
+                    while let Ok(req) = req_rx.try_recv() {
+                        let _ = UnregisterHotKey(HWND::default(), 1);
+                        let _ = UnregisterHotKey(HWND::default(), 2);
+
+                        if let Err(err) = register_hotkey_slot(1, req.primary.as_ref()) {
+                            let _ = register_hotkey_slot(1, current_primary.as_ref());
+                            let _ = register_hotkey_slot(2, current_secondary.as_ref());
+                            let _ = req.reply.send(Err(err));
+                            continue;
+                        }
+                        if let Err(err) = register_hotkey_slot(2, req.secondary.as_ref()) {
+                            let _ = UnregisterHotKey(HWND::default(), 1);
+                            let _ = register_hotkey_slot(1, current_primary.as_ref());
+                            let _ = register_hotkey_slot(2, current_secondary.as_ref());
+                            let _ = req.reply.send(Err(err));
+                            continue;
+                        }
+
+                        current_primary = req.primary;
+                        current_secondary = req.secondary;
+                        let _ = req.reply.send(Ok(()));
+                    }
                 }
             }
         });
+
+        let thread_id = tid_rx.recv().unwrap_or(0);
+        HotkeyHandle {
+            thread_id,
+            tx: std::sync::Mutex::new(req_tx),
+        }
     }
 
     pub fn send_mouse_wheel_at(phys_x: i32, phys_y: i32, delta: i32) {
@@ -486,12 +614,33 @@ mod platform {
         0
     }
 
-    pub fn spawn_global_hotkey_listener<F, S>(_on_capture: F, on_status: S)
+    pub struct HotkeyHandle;
+
+    impl HotkeyHandle {
+        pub fn rebind(
+            &self,
+            _primary: Option<ParsedHotkey>,
+            _secondary: Option<ParsedHotkey>,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    pub fn spawn_global_hotkey_listener<F, S>(
+        _initial_primary: Option<ParsedHotkey>,
+        _initial_secondary: Option<ParsedHotkey>,
+        _on_capture: F,
+        on_status: S,
+    ) -> HotkeyHandle
     where
         F: Fn() + Send + 'static,
-        S: FnOnce(bool) + Send + 'static,
+        S: FnOnce(HotkeyRegistrationResult) + Send + 'static,
     {
-        on_status(false);
+        on_status(HotkeyRegistrationResult {
+            primary_ok: false,
+            secondary_ok: false,
+        });
+        HotkeyHandle
     }
 
     pub fn send_mouse_wheel_at(_phys_x: i32, _phys_y: i32, _delta: i32) {}
@@ -502,7 +651,7 @@ pub use platform::{
     get_all_monitor_work_rects_physical, get_foreground_hwnd, get_hwnd_display_affinity,
     get_key_state_flags, get_monitor_available_logical_rect, get_monitor_work_rect_physical,
     get_scale_for_point, get_virtual_screen_bounds, grab_physical_rgba, is_key_pressed,
-    send_mouse_wheel_at, set_hwnd_capture_excluded, spawn_global_hotkey_listener,
+    send_mouse_wheel_at, set_hwnd_capture_excluded, spawn_global_hotkey_listener, HotkeyHandle,
 };
 
 #[cfg(test)]

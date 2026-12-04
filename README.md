@@ -4,7 +4,7 @@
   <p><strong>Windows scrolling screenshot capture, Rust auto-stitching, and non-destructive annotation studio.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-0.3.0-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.3.0" />
+    <img src="https://img.shields.io/badge/version-0.4.0-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.4.0" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square&labelColor=18181b" alt="Windows 10 and 11" />
     <img src="https://img.shields.io/badge/framework-Tauri%20v2-ffc131?style=flat-square&logo=tauri&logoColor=white&labelColor=18181b" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/backend-Rust%202021-ea580c?style=flat-square&logo=rust&logoColor=white&labelColor=18181b" alt="Rust" />
@@ -67,7 +67,7 @@ ScrollForge runs quietly in the Windows system tray as a native desktop app buil
 
 ### Capture & System Tray
 - **Tray-first single instance:** Launches cleanly into the Windows notification tray via `tauri-plugin-single-instance`, reopening the studio window when triggered from the tray or hotkey.
-- **Global capture hotkeys:** Trigger region selection with `F9` or `Ctrl+Alt+S` from any application, and cancel cleanly with `Esc x2` or Right-Click.
+- **Global capture hotkeys:** Trigger region selection with customizable primary and secondary hotkeys (`F9` and `Ctrl+Alt+S` by default) from any application, rebindable live in Settings, and cancel cleanly with `Esc x2` or Right-Click.
 - **Capture-invisible overlay:** Applies `WDA_EXCLUDEFROMCAPTURE` (with `GetWindowDisplayAffinity` verification) plus smart HUD placement (`place_hud`) so borders and controls never leak into frames.
 - **Manual and Auto Scroll modes:** Supports self-paced manual scrolling (auto-captures as the viewport settles) and automated Win32 `SendInput` wheel scrolling with configurable speed (`Slow`, `Normal`, `Fast`) and a downward/upward direction toggle.
 
@@ -77,10 +77,11 @@ ScrollForge runs quietly in the Windows system tray as a native desktop app buil
 - **Clean seam merging:** Detects and removes sticky top headers and bottom toolbars, skips idle or backward-scrolled frames, and overwrites bottom overlap margins (`TOP_PILL_GUARD = 48`, `MAX_BOTTOM_OVERWRITE = 120`) to erase repeated floating scroll-to-bottom buttons.
 - **Interactive seam review & manual adjustments:** Reverses upward captures, enforces a `30,000 px` height guard, and opens a **Seams** panel where you can jump to seams, nudge overlaps (`-4 px` / `+4 px`), or drop mismatched frames and restitch.
 
-### Non-Destructive Canvas Studio
-- **Annotation tools:** Includes `Select` (move and delete), `Pan`, non-destructive `Crop`, cached mosaic `Blur`, `Highlight`, inline `Text` (`Shift+Enter` for multiline), freehand `Pen`, batch-undo `Eraser`, and `Shapes` (`Rectangle`, `Ellipse`, `Arrow`, `Line`).
-- **History & viewport navigation:** Maintains up to 100 `Undo`/`Redo` steps, pointer capture during active strokes, a preset zoom ladder (`Fit`, `100%`, zoom in/out), OS file drag-and-drop, and clipboard paste (`Ctrl+V`).
-- **Settings dialog & dual theme:** Configures default export folder, auto-scroll speed, stitch sensitivity, Windows startup launch, and dark/light theme (`Ctrl+,`) backed by local JSON storage.
+### Non-Destructive Canvas Studio & Offline OCR
+- **Annotation tools:** Includes `Select` (move and delete), `Pan`, non-destructive `Crop`, offline `Extract Text (OCR)`, cached mosaic `Blur`, `Highlight`, inline `Text` (`Shift+Enter` for multiline), freehand `Pen`, batch-undo `Eraser`, and `Shapes` (`Rectangle`, `Ellipse`, `Arrow`, `Line`).
+- **Windows Native OCR:** Extracts text offline via `Windows.Media.Ocr` from either the full composite (`Ctrl+Shift+T`) or a dragged selection marquee (`O`), handling tall captures in overlapping vertical tiles and auto-copying recognized text to your clipboard.
+- **History & viewport navigation:** Keeps up to 12 **Recent Captures** with thumbnails across the landing grid and header **Recent** menu, maintains 100 `Undo`/`Redo` steps, pointer capture during active strokes, preset zoom (`Fit`, `100%`, zoom in/out), OS file drag-and-drop, and clipboard paste (`Ctrl+V`).
+- **Settings, custom hotkeys & auto-updater:** Configures default export folder, auto-scroll speed, stitch sensitivity, Windows startup launch, rebindable global capture hotkeys, dark/light theme (`Ctrl+,`), and signed in-app updates from GitHub Releases (`tauri-plugin-updater`).
 
 ### Export & Local Workflow
 - **Multi-format & Pin to Screen:** Exports stitched composites to `PNG`, `JPG`, `WebP`, or `BMP`, copies directly to the Windows clipboard (`Ctrl+C`), or opens a floating always-on-top **Pin to Screen** reference window (`Ctrl+Shift+P`) with opacity cycling.
@@ -95,19 +96,19 @@ flowchart LR
   Tray["System Tray / Hotkey (F9 or Ctrl+Alt+S)"] --> Overlay["Region Selector & HUD (OverlayViews.tsx)"]
   Overlay --> Capture["Win32 Capture (capture.rs)"]
   Capture --> Stitcher["Rust Stitcher (stitcher.rs)"]
-  Stitcher --> Studio["Canvas Studio (CanvasStage.tsx + documentModel.ts)"]
-  Studio --> Exporter["Rust Exporter (exporter.rs)"]
-  Exporter --> Outputs["PNG / JPG / WebP / BMP / PDF / Clipboard"]
+  Stitcher --> Studio["Canvas Studio & History (CanvasStage.tsx)"]
+  Studio --> Exporter["Exporter & Windows OCR (exporter.rs, ocr.rs)"]
+  Exporter --> Outputs["PNG / JPG / PDF / Clipboard Text"]
 ```
 
 | Layer | Technology | Role in ScrollForge |
 |---|---|---|
 | **Frontend UI** | `React 19`, `TypeScript 5.8`, `Tailwind CSS v4`, `Vite 7` | Canvas studio, annotation tools, zoom controls, HUD overlay, and toast feedback |
-| **App Framework** | `Tauri v2` (`tray-icon`, `dialog`, `single-instance`) | Native tray lifecycle, IPC command bridge (`commands/mod.rs`), and OS dialogs |
-| **Core Backend** | `Rust 2021`, `image 0.25`, `arboard 3`, `serde` | Overlap stitching, image compositing, clipboard I/O, and pure-Rust PDF generation |
-| **Windows Native APIs** | `windows 0.58` (Win32 GDI `BitBlt`, `SendInput`, DWM, HiDPI) | Multi-monitor frame capture, wheel injection, and `WDA_EXCLUDEFROMCAPTURE` |
-| **Local Persistence** | Local JSON (`settings.rs`) + `Pictures\ScrollForge` | Stores theme and preferred export folder locally on disk |
-| **Design & Verification** | `Figma`, `Vitest`, `Testing Library`, `ESLint`, `cargo test`, `clippy` | UI specification, frontend component tests, and 35 Rust unit/integration tests |
+| **App Framework** | `Tauri v2` (`tray-icon`, `dialog`, `updater`, `process`, `single-instance`) | Native tray lifecycle, IPC command bridge (`commands/mod.rs`), signed updates, and OS dialogs |
+| **Core Backend** | `Rust 2021`, `image 0.25`, `arboard 3`, `serde` | Overlap stitching, image compositing, local capture history cache, clipboard I/O, and pure-Rust PDF generation |
+| **Windows Native APIs** | `windows 0.58` (Win32 GDI, `SendInput`, `RegisterHotKey`, DWM, HiDPI, `Windows.Media.Ocr`) | Multi-monitor frame capture, wheel injection, live hotkey rebinding, `WDA_EXCLUDEFROMCAPTURE`, and offline OCR |
+| **Local Persistence** | Local JSON (`settings.rs`, `history.rs`) + `Pictures\ScrollForge` | Stores theme, hotkeys, preferences, recent capture index, and exports locally on disk |
+| **Design & Verification** | `Figma`, `Vitest`, `Testing Library`, `ESLint`, `cargo test`, `clippy` | UI specification, frontend specs, and Rust unit/integration suite |
 | **Distribution** | `NSIS (.exe)` & `WiX (.msi)` via `tauri build` | Standalone Windows x64 installers |
 
 ## Project Structure
@@ -116,20 +117,22 @@ flowchart LR
 ScrollForge/
 ├── src/                        # React + TypeScript + Tailwind v4 studio UI
 │   ├── __tests__/              # Vitest + Testing Library unit and UI specs
-│   ├── components/             # HeaderBar, ToolDock, OptionsBar, CanvasStage, OverlayViews, SettingsModal, SeamsPanel, Toast, StatusFooter
-│   ├── lib/                    # Non-destructive documentModel, SVG icons, typed Tauri IPC wrapper
-│   ├── types/                  # Shared studio, stitcher, and annotation TypeScript definitions
-│   ├── App.tsx                 # Studio state machine, shortcuts, export & drag-and-drop wiring
+│   ├── components/             # HeaderBar, ToolDock, OptionsBar, CanvasStage, OverlayViews, SettingsModal, OcrModal, SeamsPanel, EmptyState, Toast, StatusFooter
+│   ├── lib/                    # Non-destructive documentModel, hotkey parser, SVG icons, typed Tauri IPC wrapper
+│   ├── types/                  # Shared studio, stitcher, OCR, history, and annotation TypeScript definitions
+│   ├── App.tsx                 # Studio state machine, shortcuts, export, OCR & update wiring
 │   └── index.css               # Theme tokens, light/dark variables, motion transitions
 ├── src-tauri/                  # Tauri v2 Rust core and Windows integration
 │   ├── icons/                  # App tray and installer icon assets
-│   ├── tauri.conf.json         # Window, bundle (NSIS/MSI), and app metadata configuration
+│   ├── tauri.conf.json         # Window, bundle (NSIS/MSI), updater public key, and app metadata
 │   └── src/
 │       ├── commands/mod.rs     # #[tauri::command] IPC endpoints and capture orchestration
-│       ├── capture.rs          # Multi-monitor GDI capture, SendInput auto-scroll, affinity checks
+│       ├── capture.rs          # Multi-monitor GDI capture, live hotkey rebind, SendInput auto-scroll
+│       ├── ocr.rs              # Tiled offline Windows.Media.Ocr engine integration
+│       ├── history.rs          # Recent captures thumbnail cache and JSON index
 │       ├── stitcher.rs         # NCC matcher, wallpaper masking, idle/button handling
-│       ├── exporter.rs         # PNG/JPG/WebP/BMP, Save All batching, clipboard, PDF writer
-│       ├── settings.rs         # Local JSON theme & export directory persistence
+│       ├── exporter.rs         # PNG/JPG/WebP/BMP, Save All batching, image/text clipboard, PDF writer
+│       ├── settings.rs         # Local JSON theme, hotkey parser/validator & preferences persistence
 │       └── state.rs            # Thread-safe capture phase and session state management
 ├── docs/                       # PRD, prototype HTML, and verified UI screenshots
 ├── package.json                # Frontend dependencies and Vite / Vitest scripts
@@ -162,8 +165,8 @@ npm run tauri build
 
 Built installers are output under:
 - `src-tauri/target/release/scrollforge.exe`
-- `src-tauri/target/release/bundle/nsis/ScrollForge_0.3.0_x64-setup.exe`
-- `src-tauri/target/release/bundle/msi/ScrollForge_0.3.0_x64_en-US.msi`
+- `src-tauri/target/release/bundle/nsis/ScrollForge_0.4.0_x64-setup.exe`
+- `src-tauri/target/release/bundle/msi/ScrollForge_0.4.0_x64_en-US.msi`
 
 ### Verification Commands
 
@@ -171,7 +174,7 @@ Built installers are output under:
 # Frontend typecheck, lint, tests, and bundle
 npx tsc --noEmit && npm run lint && npm test && npm run build
 
-# Rust tests (35 tests) and strict Clippy check
+# Rust tests and strict Clippy check
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
@@ -180,12 +183,13 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
 | Shortcut | Action |
 |---|---|
-| `F9` / `Ctrl+Alt+S` | Start region / scrolling capture |
+| `F9` / `Ctrl+Alt+S` (rebindable) | Start region / scrolling capture |
 | `Esc` (x2) or `Right-Click` | Cancel active capture |
 | `Ctrl+,` / `Ctrl+Shift+P` | Open Settings / Pin image to screen |
 | `Ctrl+O` / `Ctrl+V` | Open image file / Paste clipboard image |
-| `V` / `H` / `C` / `B` | Select / Pan / Crop / Mosaic Blur |
+| `V` / `H` / `C` / `O` / `B` | Select / Pan / Crop / Extract Text (OCR) / Mosaic Blur |
 | `M` / `T` / `P` / `E` / `R` | Highlight / Text / Pen / Eraser / Shapes |
+| `Ctrl+Shift+T` | Extract all text (Windows OCR) |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save composite image / Save All (stitched + raw frames) |
 | `Ctrl+C` / `Ctrl+E` | Copy image to clipboard / Export continuous PDF |

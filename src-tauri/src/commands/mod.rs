@@ -21,10 +21,16 @@ use crate::capture::{
     CaptureRegion, LogicalRect, VirtualBounds,
 };
 use crate::exporter::{
-    copy_png_to_clipboard, encode_rgba_as_png, export_pdf_from_png, read_png_from_clipboard,
-    save_all_session, save_png_bytes_as,
+    copy_png_to_clipboard, copy_text_to_clipboard as clipboard_set_text, decode_png_to_rgba,
+    encode_rgba_as_png, export_pdf_from_png, read_png_from_clipboard, save_all_session,
+    save_png_bytes_as,
 };
-use crate::settings::{save_settings, AppSettings};
+use crate::history::{
+    cache_capture_png, clear_recent, generate_thumbnail_jpeg_b64, load_history, record_recent,
+    remove_recent, RecentCaptureEntry,
+};
+use crate::ocr::OcrExtractResult;
+use crate::settings::{format_hotkey_hint, parse_hotkey_spec, save_settings, AppSettings};
 use crate::state::{
     AppState, CaptureCompletedPayload, CapturePhase, ImagePayload, SessionState,
 };
@@ -289,6 +295,51 @@ async fn tokio_sleep_ms(ms: u64) {
     .ok();
 }
 
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn try_record_history(
+    app: &AppHandle,
+    rgba: &RgbaImage,
+    path: &Path,
+    filename: String,
+    used_frames: usize,
+    source: &str,
+    managed_cache: bool,
+) {
+    let Ok(thumb_base64) = generate_thumbnail_jpeg_b64(rgba) else {
+        return;
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let entry = RecentCaptureEntry {
+        id: format!("rec_{nanos}"),
+        path: path.to_string_lossy().into_owned(),
+        filename,
+        width: rgba.width(),
+        height: rgba.height(),
+        used_frames: used_frames.max(1),
+        timestamp_ms: now_unix_ms(),
+        source: source.to_string(),
+        managed_cache,
+        thumb_base64,
+    };
+    let history_path = {
+        let state = app.state::<AppState>();
+        let guard = lock_state(&state);
+        guard.history_path.clone()
+    };
+    if record_recent(&history_path, entry).is_ok() {
+        let _ = app.emit("recent-captures-updated", ());
+    }
+}
+
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
     let guard = lock_state(&state);
@@ -297,16 +348,75 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 
 #[tauri::command]
 pub fn update_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    let mut guard = lock_state(&state);
+    let primary_parsed = parse_hotkey_spec(&settings.capture_hotkey)?;
+    let alt_trimmed = settings.capture_hotkey_alt.trim();
+    let secondary_parsed = if alt_trimmed.is_empty() {
+        None
+    } else {
+        let parsed = parse_hotkey_spec(alt_trimmed)?;
+        if parsed.canonical == primary_parsed.canonical {
+            return Err("Secondary capture hotkey must differ from primary hotkey".to_string());
+        }
+        Some(parsed)
+    };
+
     let clean = settings.normalized();
-    if clean.launch_on_startup != guard.settings.launch_on_startup {
-        crate::settings::apply_launch_on_startup(clean.launch_on_startup)?;
+    let (prev_settings, settings_path, hotkey_handle, tray_item) = {
+        let guard = lock_state(&state);
+        (
+            guard.settings.clone(),
+            guard.settings_path.clone(),
+            guard.hotkey_handle.clone(),
+            guard.tray_capture_item.clone(),
+        )
+    };
+
+    let hotkey_changed = clean.capture_hotkey != prev_settings.capture_hotkey
+        || clean.capture_hotkey_alt != prev_settings.capture_hotkey_alt;
+    if hotkey_changed {
+        if let Some(handle) = hotkey_handle.as_ref() {
+            handle.rebind(Some(primary_parsed), secondary_parsed)?;
+        }
     }
-    save_settings(&guard.settings_path, &clean)?;
-    guard.settings = clean.clone();
+
+    if clean.launch_on_startup != prev_settings.launch_on_startup {
+        if let Err(err) = crate::settings::apply_launch_on_startup(clean.launch_on_startup) {
+            if hotkey_changed {
+                if let Some(handle) = hotkey_handle.as_ref() {
+                    let prev_p = parse_hotkey_spec(&prev_settings.capture_hotkey).ok();
+                    let prev_s = if prev_settings.capture_hotkey_alt.trim().is_empty() {
+                        None
+                    } else {
+                        parse_hotkey_spec(&prev_settings.capture_hotkey_alt).ok()
+                    };
+                    let _ = handle.rebind(prev_p, prev_s);
+                }
+            }
+            return Err(err);
+        }
+    }
+
+    save_settings(&settings_path, &clean)?;
+
+    {
+        let mut guard = lock_state(&state);
+        guard.settings = clean.clone();
+    }
+
+    let hint = format_hotkey_hint(&clean);
+    if let Some(item) = tray_item {
+        let _ = item.set_text(format!("Capture Area / Scroll ({hint})"));
+    }
+    if let Some(tray) = app.tray_by_id("scrollforge-tray") {
+        let _ = tray.set_tooltip(Some(format!(
+            "ScrollForge (Left-click or {hint} to capture)"
+        )));
+    }
+
     Ok(clean)
 }
 
@@ -1057,17 +1167,17 @@ async fn finish_inner(app: AppHandle) -> Result<CaptureCompletedPayload, String>
         .unwrap_or_else(|_| filename.clone());
     let payload = CaptureCompletedPayload {
         id: capture_id,
-        image_base64: B64.encode(png_bytes),
+        image_base64: B64.encode(&png_bytes),
         width: w,
         height: h,
         used_frames: res.used_frames,
         seam_ys: res.seam_ys,
         gaps: res.gaps,
-        filename,
+        filename: filename.clone(),
         reached_limit: res.reached_limit,
     };
 
-    {
+    let history_dir = {
         let state = app.state::<AppState>();
         let mut guard = lock_state(&state);
         guard.raw_frames = final_frames;
@@ -1080,6 +1190,19 @@ async fn finish_inner(app: AppHandle) -> Result<CaptureCompletedPayload, String>
         guard.hud_rect = None;
         guard.hud_excluded = false;
         guard.main_was_visible = false;
+        guard.config_dir.join("history")
+    };
+
+    if let Ok(cached_path) = cache_capture_png(&history_dir, &filename, &png_bytes) {
+        try_record_history(
+            &app,
+            &res.image,
+            &cached_path,
+            filename,
+            res.used_frames,
+            "capture",
+            true,
+        );
     }
 
     show_main_window(&app);
@@ -1125,7 +1248,7 @@ pub fn take_latest_capture(
 }
 
 #[tauri::command]
-pub fn open_image_file(path: String) -> Result<ImagePayload, String> {
+pub fn open_image_file(app: AppHandle, path: String) -> Result<ImagePayload, String> {
     let p = Path::new(&path);
     if !p.exists() {
         return Err(format!("Image file not found: {}", p.display()));
@@ -1140,6 +1263,8 @@ pub fn open_image_file(path: String) -> Result<ImagePayload, String> {
         .and_then(|n| n.to_str())
         .unwrap_or("image.png")
         .to_string();
+
+    try_record_history(&app, &rgba, p, filename.clone(), 1, "opened", false);
 
     Ok(ImagePayload {
         image_base64: B64.encode(png_bytes),
@@ -1162,23 +1287,56 @@ pub fn paste_clipboard_image() -> Result<ImagePayload, String> {
 }
 
 #[tauri::command]
-pub fn save_composite_image(png_base64: String, path: String) -> Result<String, String> {
+pub fn save_composite_image(
+    app: AppHandle,
+    png_base64: String,
+    path: String,
+) -> Result<String, String> {
     let png_bytes = decode_b64_png(&png_base64)?;
     let saved = save_png_bytes_as(&png_bytes, Path::new(&path))?;
+    if let Ok(rgba) = decode_png_to_rgba(&png_bytes) {
+        let name = saved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("saved.png")
+            .to_string();
+        try_record_history(&app, &rgba, &saved, name, 1, "saved", false);
+    }
     Ok(saved.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
 pub fn save_all_frames(
+    app: AppHandle,
     state: State<'_, AppState>,
     png_base64: String,
     dir: String,
     prefix: String,
 ) -> Result<usize, String> {
     let png_bytes = decode_b64_png(&png_base64)?;
-    let guard = lock_state(&state);
-    let raw_frames = guard.raw_frames.clone();
+    let raw_frames = {
+        let guard = lock_state(&state);
+        guard.raw_frames.clone()
+    };
     let saved = save_all_session(&png_bytes, &raw_frames, Path::new(&dir), &prefix)?;
+    if let Some(stitched_path) = saved.first() {
+        if let Ok(rgba) = decode_png_to_rgba(&png_bytes) {
+            let name = stitched_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("stitched.png")
+                .to_string();
+            try_record_history(
+                &app,
+                &rgba,
+                stitched_path,
+                name,
+                raw_frames.len().max(1),
+                "saved",
+                false,
+            );
+        }
+    }
     Ok(saved.len())
 }
 
@@ -1397,6 +1555,74 @@ pub fn restitch_session(
     }
 
     Ok(payload)
+}
+
+#[tauri::command]
+pub async fn extract_image_text(png_base64: String) -> Result<OcrExtractResult, String> {
+    let png_bytes = decode_b64_png(&png_base64)?;
+    tauri::async_runtime::spawn_blocking(move || crate::ocr::extract_text_from_png_bytes(&png_bytes))
+        .await
+        .map_err(|e| format!("OCR worker failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn copy_text_to_clipboard(text: String) -> Result<(), String> {
+    clipboard_set_text(&text)
+}
+
+#[tauri::command]
+pub fn get_recent_captures(state: State<'_, AppState>) -> Result<Vec<RecentCaptureEntry>, String> {
+    let path = {
+        let guard = lock_state(&state);
+        guard.history_path.clone()
+    };
+    Ok(load_history(&path))
+}
+
+#[tauri::command]
+pub fn remove_recent_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<RecentCaptureEntry>, String> {
+    let path = {
+        let guard = lock_state(&state);
+        guard.history_path.clone()
+    };
+    let next = remove_recent(&path, &id)?;
+    let _ = app.emit("recent-captures-updated", ());
+    Ok(next)
+}
+
+#[tauri::command]
+pub fn clear_recent_captures(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let path = {
+        let guard = lock_state(&state);
+        guard.history_path.clone()
+    };
+    clear_recent(&path)?;
+    let _ = app.emit("recent-captures-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_releases_page() -> Result<(), String> {
+    const RELEASES_URL: &str = "https://github.com/UnnamedPeople-Chin/ScrollForge/releases";
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", RELEASES_URL])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Opening Releases page is only supported on Windows".to_string())
+    }
 }
 
 #[allow(dead_code)]

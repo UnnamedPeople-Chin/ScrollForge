@@ -1,13 +1,15 @@
 pub mod capture;
 pub mod commands;
 pub mod exporter;
+pub mod history;
+pub mod ocr;
 pub mod settings;
 pub mod state;
 pub mod stitcher;
 
-use settings::load_settings;
+use settings::{format_hotkey_hint, load_settings, parse_hotkey_spec};
 use state::{AppState, SessionState};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WindowEvent};
@@ -19,6 +21,8 @@ pub fn run() {
             commands::show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let config_dir = app
                 .path()
@@ -26,12 +30,18 @@ pub fn run() {
                 .unwrap_or_else(|_| std::env::temp_dir().join("ScrollForge"));
             let settings_path = config_dir.join("settings.json");
             let loaded = load_settings(&settings_path);
-            app.manage(AppState(Mutex::new(SessionState::new(settings_path, loaded))));
+            let hotkey_hint = format_hotkey_hint(&loaded);
+
+            app.manage(AppState(Mutex::new(SessionState::new(
+                config_dir,
+                settings_path,
+                loaded.clone(),
+            ))));
 
             let capture_item = MenuItem::with_id(
                 app,
                 "capture",
-                "Capture Area / Scroll (Ctrl+Alt+S / F9)",
+                format!("Capture Area / Scroll ({hotkey_hint})"),
                 true,
                 None::<&str>,
             )?;
@@ -43,7 +53,7 @@ pub fn run() {
             let mut tray_builder = TrayIconBuilder::with_id("scrollforge-tray")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
-                .tooltip("ScrollForge (Left-click, Ctrl+Alt+S, or F9 to capture)")
+                .tooltip(format!("ScrollForge (Left-click or {hotkey_hint} to capture)"))
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "capture" => {
                         let handle = app.clone();
@@ -77,25 +87,45 @@ pub fn run() {
             }
             tray_builder.build(app)?;
 
+            let primary_hk = parse_hotkey_spec(&loaded.capture_hotkey).ok();
+            let secondary_hk = if loaded.capture_hotkey_alt.trim().is_empty() {
+                None
+            } else {
+                parse_hotkey_spec(&loaded.capture_hotkey_alt).ok()
+            };
+
             let hotkey_app = app.handle().clone();
             let status_app = app.handle().clone();
-            capture::spawn_global_hotkey_listener(
+            let hint_for_status = hotkey_hint;
+            let hotkey_handle = capture::spawn_global_hotkey_listener(
+                primary_hk,
+                secondary_hk,
                 move || {
                     let h = hotkey_app.clone();
                     tauri::async_runtime::spawn(async move {
                         let _ = commands::trigger_region_selection(h).await;
                     });
                 },
-                move |ctrl_alt_s_ok| {
-                    if !ctrl_alt_s_ok {
+                move |res| {
+                    if !res.primary_ok || !res.secondary_ok {
                         if let Some(tray) = status_app.tray_by_id("scrollforge-tray") {
-                            let _ = tray.set_tooltip(Some(
-                                "ScrollForge (hotkey Ctrl+Alt+S unavailable)",
-                            ));
+                            let _ = tray.set_tooltip(Some(format!(
+                                "ScrollForge (hotkey conflict on {hint_for_status})"
+                            )));
                         }
                     }
                 },
             );
+
+            {
+                let state = app.state::<AppState>();
+                let mut guard = state
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.hotkey_handle = Some(Arc::new(hotkey_handle));
+                guard.tray_capture_item = Some(capture_item);
+            }
 
             Ok(())
         })
@@ -139,6 +169,12 @@ pub fn run() {
             commands::get_pinned_image,
             commands::get_session_frames_meta,
             commands::restitch_session,
+            commands::extract_image_text,
+            commands::copy_text_to_clipboard,
+            commands::get_recent_captures,
+            commands::remove_recent_capture,
+            commands::clear_recent_captures,
+            commands::open_releases_page,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| eprintln!("ScrollForge error: {err}"));

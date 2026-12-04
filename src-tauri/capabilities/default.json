@@ -6,6 +6,8 @@
   "permissions": [
     "core:default",
     "dialog:default",
+    "updater:default",
+    "process:default",
     "core:event:default",
     "core:window:allow-show",
     "core:window:allow-hide",
