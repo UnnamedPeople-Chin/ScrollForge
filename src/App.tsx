@@ -195,7 +195,7 @@ function StudioApp() {
   const [restitching, setRestitching] = useState<boolean>(false);
   const [ocrModal, setOcrModal] = useState<OcrModalState>(EMPTY_OCR_MODAL);
   const [recentCaptures, setRecentCaptures] = useState<RecentCaptureEntry[]>([]);
-  const [appVersion, setAppVersion] = useState<string>("0.5.1");
+  const [appVersion, setAppVersion] = useState<string>("0.5.2");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);

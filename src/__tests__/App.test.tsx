@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { ToastStack } from "../components/Toast";
@@ -279,5 +279,11 @@ describe("ScrollForge Studio App", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(document.querySelector(".tray-card")).toHaveAttribute("data-state", "closed");
+
+    fireEvent.blur(window);
+    fireEvent.focus(window);
+    await waitFor(() => {
+      expect(document.querySelector(".tray-card")).toHaveAttribute("data-state", "open");
+    });
   });
 });

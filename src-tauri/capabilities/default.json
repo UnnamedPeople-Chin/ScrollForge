@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for ScrollForge Studio and overlay capture windows",
-  "windows": ["main", "region-selector", "capture-hud", "region-border", "pin-*"],
+  "windows": ["main", "tray-menu", "region-selector", "capture-hud", "region-border", "pin-*"],
   "permissions": [
     "core:default",
     "dialog:default",

@@ -42,8 +42,47 @@ export function TrayMenuView() {
   );
   const [hotkey, setHotkey] = useState<string>("F9");
   const [hotkeyAlt, setHotkeyAlt] = useState<string>("Ctrl+Alt+S");
-  const [version, setVersion] = useState<string>("0.5.1");
+  const [version, setVersion] = useState<string>("0.5.2");
   const menuRef = useRef<HTMLDivElement>(null);
+  const closingRef = useRef<boolean>(false);
+  const visibleRef = useRef<boolean>(true);
+  const closingTimerRef = useRef<number | null>(null);
+
+  const clearClosingTimer = useCallback(() => {
+    if (closingTimerRef.current !== null) {
+      window.clearTimeout(closingTimerRef.current);
+      closingTimerRef.current = null;
+    }
+  }, []);
+
+  const markClosing = useCallback(() => {
+    clearClosingTimer();
+    closingRef.current = true;
+    visibleRef.current = false;
+    setVisible(false);
+    closingTimerRef.current = window.setTimeout(() => {
+      closingRef.current = false;
+      closingTimerRef.current = null;
+    }, 180);
+  }, [clearClosingTimer]);
+
+  const applyOpenState = useCallback(
+    (st: TrayMenuStatePayload) => {
+      clearClosingTimer();
+      closingRef.current = false;
+      visibleRef.current = true;
+      const nextTheme: ThemeMode = st.theme === "light" ? "light" : "dark";
+      setSeq(st.seq || 1);
+      setDirection(st.direction || "up");
+      setTheme(nextTheme);
+      setHotkey(st.capture_hotkey || "F9");
+      setHotkeyAlt(st.capture_hotkey_alt || "");
+      setVersion(st.version || "0.5.2");
+      applyOverlayTheme(nextTheme);
+      setVisible(true);
+    },
+    [clearClosingTimer],
+  );
 
   useEffect(() => {
     document.documentElement.dataset.overlay = "transparent";
@@ -54,44 +93,33 @@ export function TrayMenuView() {
 
     void getTrayMenuState()
       .then((st) => {
-        if (disposed) return;
-        const nextTheme: ThemeMode = st.theme === "light" ? "light" : "dark";
-        setSeq(st.seq || 1);
-        setDirection(st.direction || "up");
-        setTheme(nextTheme);
-        setHotkey(st.capture_hotkey || "F9");
-        setHotkeyAlt(st.capture_hotkey_alt || "");
-        setVersion(st.version || "0.5.1");
-        applyOverlayTheme(nextTheme);
+        if (disposed || closingRef.current) return;
+        applyOpenState(st);
       })
       .catch(() => {});
 
     void listenEvent<TrayMenuStatePayload>("tray-menu-open", (payload) => {
       if (disposed) return;
-      const nextTheme: ThemeMode = payload.theme === "light" ? "light" : "dark";
-      setSeq(payload.seq);
-      setDirection(payload.direction || "up");
-      setTheme(nextTheme);
-      setHotkey(payload.capture_hotkey || "F9");
-      setHotkeyAlt(payload.capture_hotkey_alt || "");
-      setVersion(payload.version || "0.5.1");
-      applyOverlayTheme(nextTheme);
-      setVisible(true);
+      applyOpenState(payload);
       requestAnimationFrame(() => {
         const first = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
         first?.focus();
       });
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlistenOpen = fn;
-    });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenOpen = fn;
+      })
+      .catch(() => {});
 
     void listenEvent<void>("tray-menu-close", () => {
-      if (!disposed) setVisible(false);
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlistenClose = fn;
-    });
+      if (!disposed) markClosing();
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenClose = fn;
+      })
+      .catch(() => {});
 
     void listenEvent<AppSettings>("settings-updated", (next) => {
       if (disposed) return;
@@ -100,28 +128,54 @@ export function TrayMenuView() {
       setHotkey(next.capture_hotkey || "F9");
       setHotkeyAlt(next.capture_hotkey_alt || "");
       applyOverlayTheme(nextTheme);
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlistenSettings = fn;
-    });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenSettings = fn;
+      })
+      .catch(() => {});
+
+    const onWindowBlur = () => {
+      clearClosingTimer();
+      closingRef.current = false;
+    };
+
+    const onWindowFocus = () => {
+      if (disposed || closingRef.current || visibleRef.current) return;
+      void getTrayMenuState()
+        .then((st) => {
+          if (disposed || closingRef.current) return;
+          applyOpenState(st);
+        })
+        .catch(() => {});
+    };
+
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("focus", onWindowFocus);
 
     return () => {
       disposed = true;
+      clearClosingTimer();
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("focus", onWindowFocus);
       unlistenOpen?.();
       unlistenClose?.();
       unlistenSettings?.();
     };
-  }, []);
+  }, [applyOpenState, clearClosingTimer, markClosing]);
 
   const handleClose = useCallback(() => {
-    setVisible(false);
+    markClosing();
     void closeTrayMenu().catch(() => {});
-  }, []);
+  }, [markClosing]);
 
-  const handleAction = useCallback((action: TrayAction) => {
-    setVisible(false);
-    void runTrayAction(action).catch(() => {});
-  }, []);
+  const handleAction = useCallback(
+    (action: TrayAction) => {
+      markClosing();
+      void runTrayAction(action).catch(() => {});
+    },
+    [markClosing],
+  );
 
   const handleToggleTheme = useCallback(async () => {
     const nextTheme: ThemeMode = theme === "dark" ? "light" : "dark";

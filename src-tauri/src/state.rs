@@ -62,6 +62,8 @@ pub struct SessionState {
     pub hotkey_handle: Option<Arc<HotkeyHandle>>,
     pub tray_menu_seq: u64,
     pub tray_menu_opened_at: Option<Instant>,
+    pub tray_menu_closed_at: Option<Instant>,
+    pub tray_menu_direction: &'static str,
 }
 
 impl SessionState {
@@ -91,6 +93,8 @@ impl SessionState {
             hotkey_handle: None,
             tray_menu_seq: 0,
             tray_menu_opened_at: None,
+            tray_menu_closed_at: None,
+            tray_menu_direction: "up",
         }
     }
 }

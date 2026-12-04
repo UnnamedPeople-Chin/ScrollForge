@@ -41,6 +41,7 @@ pub fn run() {
 
             let mut tray_builder = TrayIconBuilder::with_id("scrollforge-tray")
                 .show_menu_on_left_click(false)
+                .show_menu_on_right_click(false)
                 .tooltip(format!("ScrollForge (Left-click or {hotkey_hint} to capture)"))
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -65,17 +66,18 @@ pub fn run() {
                                 let scale = get_scale_for_point(click_x, click_y);
                                 let rx = rect.position.to_physical::<i32>(scale);
                                 let rs = rect.size.to_physical::<u32>(scale);
-                                let (anchor_x, anchor_y, icon_rect) = if rs.width > 0 && rs.height > 0 {
-                                    let r = LogicalRect {
+                                let candidate_rect = if rs.width > 0 && rs.height > 0 {
+                                    Some(LogicalRect {
                                         x: rx.x,
                                         y: rx.y,
                                         width: rs.width as i32,
                                         height: rs.height as i32,
-                                    };
-                                    (r.x + r.width / 2, r.y + r.height / 2, Some(r))
+                                    })
                                 } else {
-                                    (click_x, click_y, None)
+                                    None
                                 };
+                                let (anchor_x, anchor_y, icon_rect) =
+                                    commands::resolve_tray_anchor(click_x, click_y, candidate_rect, scale);
                                 commands::toggle_tray_menu_at(&handle, anchor_x, anchor_y, icon_rect);
                             }
                             _ => {}
@@ -88,7 +90,9 @@ pub fn run() {
             }
             tray_builder.build(app)?;
 
-            let _ = commands::ensure_tray_menu_window(app.handle());
+            if let Err(err) = commands::ensure_tray_menu_window(app.handle()) {
+                eprintln!("ScrollForge tray menu prewarm error: {err}");
+            }
 
             let primary_hk = parse_hotkey_spec(&loaded.capture_hotkey).ok();
             let secondary_hk = if loaded.capture_hotkey_alt.trim().is_empty() {
@@ -153,7 +157,7 @@ pub fn run() {
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                             guard
                                 .tray_menu_opened_at
-                                .is_none_or(|t| t.elapsed() >= Duration::from_millis(200))
+                                .is_none_or(|t| t.elapsed() >= Duration::from_millis(350))
                         };
                         if should_hide {
                             commands::hide_tray_menu_animated(window.app_handle());

@@ -338,6 +338,40 @@ pub fn place_tray_menu(
     }
 }
 
+/// Validates a tray icon rect against the cursor position so a stale or off-monitor
+/// rect from `Shell_NotifyIconGetRect` can never misplace the popover.
+pub fn resolve_tray_anchor(
+    click_x: i32,
+    click_y: i32,
+    candidate_rect: Option<LogicalRect>,
+    scale: f64,
+) -> (i32, i32, Option<LogicalRect>) {
+    if let Some(r) = candidate_rect {
+        if r.width > 0 && r.height > 0 {
+            let margin = (96.0 * scale.max(1.0)).round() as i32;
+            let near_x = click_x >= r.x - margin && click_x <= r.x + r.width + margin;
+            let near_y = click_y >= r.y - margin && click_y <= r.y + r.height + margin;
+            if near_x && near_y {
+                return (r.x + r.width / 2, r.y + r.height / 2, Some(r));
+            }
+        }
+    }
+    (click_x, click_y, None)
+}
+
+fn disable_window_dwm_transitions(win: &WebviewWindow) {
+    #[cfg(windows)]
+    {
+        if let Ok(hwnd) = win.hwnd() {
+            disable_dwm_transitions(hwnd.0 as isize);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = win;
+    }
+}
+
 pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window("tray-menu") {
         return Ok(existing);
@@ -358,7 +392,7 @@ pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<WebviewWindow, String>
     .inner_size(TRAY_MENU_LOGICAL_W, TRAY_MENU_LOGICAL_H)
     .build()
     .map_err(|e| format!("Failed to create tray menu window: {e}"))?;
-    let _ = exclude_overlay_window(&win, true);
+    disable_window_dwm_transitions(&win);
     Ok(win)
 }
 
@@ -368,6 +402,7 @@ pub fn hide_tray_menu_immediate(app: &AppHandle) {
         let mut guard = lock_state(&state);
         guard.tray_menu_seq = guard.tray_menu_seq.wrapping_add(1);
         guard.tray_menu_opened_at = None;
+        guard.tray_menu_closed_at = Some(Instant::now());
     }
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
@@ -385,6 +420,7 @@ pub fn hide_tray_menu_animated(app: &AppHandle) {
         let state = app.state::<AppState>();
         let mut guard = lock_state(&state);
         guard.tray_menu_opened_at = None;
+        guard.tray_menu_closed_at = Some(Instant::now());
         guard.tray_menu_seq
     };
     let _ = app.emit_to("tray-menu", "tray-menu-close", ());
@@ -417,8 +453,24 @@ pub fn toggle_tray_menu_at(
         }
     }
 
-    let Ok(win) = ensure_tray_menu_window(app) else {
-        return;
+    {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        if guard
+            .tray_menu_closed_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(260))
+        {
+            guard.tray_menu_closed_at = None;
+            return;
+        }
+    }
+
+    let win = match ensure_tray_menu_window(app) {
+        Ok(win) => win,
+        Err(err) => {
+            eprintln!("ScrollForge tray menu error: {err}");
+            return;
+        }
     };
 
     let scale = get_scale_for_point(phys_x, phys_y);
@@ -437,11 +489,15 @@ pub fn toggle_tray_menu_at(
         let mut guard = lock_state(&state);
         guard.tray_menu_seq = guard.tray_menu_seq.wrapping_add(1);
         guard.tray_menu_opened_at = Some(Instant::now());
+        guard.tray_menu_closed_at = None;
+        guard.tray_menu_direction = placement.direction;
         (guard.tray_menu_seq, guard.settings.clone())
     };
 
-    let _ = win.set_size(PhysicalSize::new(win_w as u32, win_h as u32));
     let _ = win.set_position(PhysicalPosition::new(placement.x, placement.y));
+    let _ = win.set_size(PhysicalSize::new(win_w as u32, win_h as u32));
+    let _ = win.unminimize();
+    let _ = win.set_always_on_top(true);
     let _ = win.show();
     let _ = win.set_focus();
 
@@ -1999,13 +2055,17 @@ pub fn get_tray_menu_state(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<TrayMenuOpenPayload, String> {
-    let (seq, settings) = {
+    let (seq, direction, settings) = {
         let guard = lock_state(&state);
-        (guard.tray_menu_seq, guard.settings.clone())
+        (
+            guard.tray_menu_seq,
+            guard.tray_menu_direction,
+            guard.settings.clone(),
+        )
     };
     Ok(TrayMenuOpenPayload {
         seq,
-        direction: "up".to_string(),
+        direction: direction.to_string(),
         theme: settings.theme,
         capture_hotkey: settings.capture_hotkey,
         capture_hotkey_alt: settings.capture_hotkey_alt,
@@ -2216,5 +2276,54 @@ mod tests {
             "card_bottom {card_bottom} must not cover overflow icon at y={}",
             icon.y
         );
+    }
+
+    #[test]
+    fn capabilities_include_all_overlay_and_tray_windows() {
+        let raw = include_str!("../../capabilities/default.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).expect("valid capabilities/default.json");
+        let windows: Vec<&str> = parsed["windows"]
+            .as_array()
+            .expect("windows array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for required in [
+            "main",
+            "tray-menu",
+            "region-selector",
+            "capture-hud",
+            "region-border",
+            "pin-*",
+        ] {
+            assert!(
+                windows.contains(&required),
+                "capabilities/default.json missing required window label: {required}"
+            );
+        }
+        let perms: Vec<&str> = parsed["permissions"]
+            .as_array()
+            .expect("permissions array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(
+            perms.contains(&"core:event:default"),
+            "capabilities/default.json must grant core:event:default"
+        );
+    }
+
+    #[test]
+    fn resolve_tray_anchor_uses_valid_rect_and_falls_back_on_stale_rect() {
+        let nearby = r(1780, 1036, 40, 44);
+        let (ax, ay, rect) = resolve_tray_anchor(1795, 1055, Some(nearby), 1.25);
+        assert_eq!((ax, ay), (1800, 1058));
+        assert_eq!(rect, Some(nearby));
+
+        let stale = r(0, 0, 24, 24);
+        let (fx, fy, fallback_rect) = resolve_tray_anchor(1800, 1055, Some(stale), 1.25);
+        assert_eq!((fx, fy), (1800, 1055));
+        assert_eq!(fallback_rect, None);
     }
 }
