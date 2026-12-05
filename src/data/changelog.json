@@ -1,5 +1,25 @@
 [
   {
+    "version": "0.5.6",
+    "date": "2026-12-06",
+    "title": "Configurable Tray Left-Click Action",
+    "summary": "Choose what clicking the system tray icon does so you never trigger an accidental capture when opening the tray menu.",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Added Tray icon left-click setting in Settings with three modes: Open menu, Capture, and Open Studio."
+      },
+      {
+        "kind": "improved",
+        "text": "System tray left-click now defaults to Open menu to prevent accidental captures while right-click always opens the tray popover."
+      },
+      {
+        "kind": "improved",
+        "text": "System tray hover tooltip updates dynamically to match your selected click action and active hotkeys."
+      }
+    ]
+  },
+  {
     "version": "0.5.5",
     "date": "2026-12-06",
     "title": "In-App Changelog & Release Notes",

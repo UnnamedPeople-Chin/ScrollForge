@@ -127,6 +127,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   default_export_dir: null,
   stitch_min_confidence: 0.78,
   auto_scroll_speed: "normal",
+  tray_click_action: "menu",
   launch_on_startup: false,
   capture_hotkey: "F9",
   capture_hotkey_alt: "Ctrl+Alt+S",
@@ -204,7 +205,7 @@ function StudioApp() {
   const [restitching, setRestitching] = useState<boolean>(false);
   const [ocrModal, setOcrModal] = useState<OcrModalState>(EMPTY_OCR_MODAL);
   const [recentCaptures, setRecentCaptures] = useState<RecentCaptureEntry[]>([]);
-  const [appVersion, setAppVersion] = useState<string>("0.5.5");
+  const [appVersion, setAppVersion] = useState<string>("0.5.6");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);

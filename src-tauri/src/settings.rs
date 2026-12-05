@@ -129,6 +129,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_tray_click_action() -> String {
+    "menu".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppSettings {
     pub theme: String,
@@ -144,6 +148,8 @@ pub struct AppSettings {
     pub capture_hotkey_alt: String,
     #[serde(default = "default_true")]
     pub check_updates_on_startup: bool,
+    #[serde(default = "default_tray_click_action")]
+    pub tray_click_action: String,
 }
 
 impl Default for AppSettings {
@@ -157,6 +163,7 @@ impl Default for AppSettings {
             capture_hotkey: default_capture_hotkey(),
             capture_hotkey_alt: default_capture_hotkey_alt(),
             check_updates_on_startup: true,
+            tray_click_action: default_tray_click_action(),
         }
     }
 }
@@ -169,6 +176,9 @@ impl AppSettings {
         self.stitch_min_confidence = self.stitch_min_confidence.clamp(0.4, 0.98);
         if !matches!(self.auto_scroll_speed.as_str(), "slow" | "normal" | "fast") {
             self.auto_scroll_speed = default_auto_scroll_speed();
+        }
+        if !matches!(self.tray_click_action.as_str(), "menu" | "capture" | "studio") {
+            self.tray_click_action = default_tray_click_action();
         }
         self.capture_hotkey = parse_hotkey_spec(&self.capture_hotkey)
             .map(|p| p.canonical)
@@ -196,6 +206,15 @@ pub fn format_hotkey_hint(settings: &AppSettings) -> String {
         settings.capture_hotkey.clone()
     } else {
         format!("{} / {}", settings.capture_hotkey, settings.capture_hotkey_alt)
+    }
+}
+
+pub fn format_tray_tooltip(settings: &AppSettings) -> String {
+    let hint = format_hotkey_hint(settings);
+    match settings.tray_click_action.as_str() {
+        "capture" => format!("ScrollForge (Left-click or {hint} to capture)"),
+        "studio" => format!("ScrollForge (Click for Studio, {hint} to capture)"),
+        _ => format!("ScrollForge (Click for menu, {hint} to capture)"),
     }
 }
 
@@ -277,6 +296,7 @@ mod tests {
             capture_hotkey: "Ctrl+Shift+X".to_string(),
             capture_hotkey_alt: "F8".to_string(),
             check_updates_on_startup: false,
+            tray_click_action: "studio".to_string(),
         };
         assert!(save_settings(&path, &input).is_ok());
         let loaded = load_settings(&path);
@@ -307,18 +327,40 @@ mod tests {
         assert_eq!(loaded.capture_hotkey, "F9");
         assert_eq!(loaded.capture_hotkey_alt, "Ctrl+Alt+S");
         assert!(loaded.check_updates_on_startup);
+        assert_eq!(loaded.tray_click_action, "menu");
         let _ = fs::remove_file(&path);
 
         let bad_speed = AppSettings {
             auto_scroll_speed: "turbo".to_string(),
             capture_hotkey: "invalid_key".to_string(),
             capture_hotkey_alt: "F9".to_string(),
+            tray_click_action: "unknown".to_string(),
             ..AppSettings::default()
         }
         .normalized();
         assert_eq!(bad_speed.auto_scroll_speed, "normal");
         assert_eq!(bad_speed.capture_hotkey, "F9");
         assert_eq!(bad_speed.capture_hotkey_alt, "");
+        assert_eq!(bad_speed.tray_click_action, "menu");
+    }
+
+    #[test]
+    fn format_tray_tooltip_matches_selected_click_action() {
+        let mut s = AppSettings::default();
+        assert_eq!(
+            format_tray_tooltip(&s),
+            "ScrollForge (Click for menu, F9 / Ctrl+Alt+S to capture)"
+        );
+        s.tray_click_action = "capture".to_string();
+        assert_eq!(
+            format_tray_tooltip(&s),
+            "ScrollForge (Left-click or F9 / Ctrl+Alt+S to capture)"
+        );
+        s.tray_click_action = "studio".to_string();
+        assert_eq!(
+            format_tray_tooltip(&s),
+            "ScrollForge (Click for Studio, F9 / Ctrl+Alt+S to capture)"
+        );
     }
 
     #[test]

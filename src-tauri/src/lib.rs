@@ -8,7 +8,7 @@ pub mod state;
 pub mod stitcher;
 
 use capture::{get_scale_for_point, LogicalRect};
-use settings::{format_hotkey_hint, load_settings, parse_hotkey_spec};
+use settings::{format_hotkey_hint, format_tray_tooltip, load_settings, parse_hotkey_spec};
 use state::{AppState, SessionState};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -42,7 +42,7 @@ pub fn run() {
             let mut tray_builder = TrayIconBuilder::with_id("scrollforge-tray")
                 .show_menu_on_left_click(false)
                 .show_menu_on_right_click(false)
-                .tooltip(format!("ScrollForge (Left-click or {hotkey_hint} to capture)"))
+                .tooltip(format_tray_tooltip(&loaded))
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
                         button,
@@ -53,33 +53,51 @@ pub fn run() {
                     } = event
                     {
                         let handle = tray.app_handle().clone();
+                        let open_menu = || {
+                            let click_x = position.x.round() as i32;
+                            let click_y = position.y.round() as i32;
+                            let scale = get_scale_for_point(click_x, click_y);
+                            let rx = rect.position.to_physical::<i32>(scale);
+                            let rs = rect.size.to_physical::<u32>(scale);
+                            let candidate_rect = if rs.width > 0 && rs.height > 0 {
+                                Some(LogicalRect {
+                                    x: rx.x,
+                                    y: rx.y,
+                                    width: rs.width as i32,
+                                    height: rs.height as i32,
+                                })
+                            } else {
+                                None
+                            };
+                            let (anchor_x, anchor_y, icon_rect) =
+                                commands::resolve_tray_anchor(click_x, click_y, candidate_rect, scale);
+                            commands::toggle_tray_menu_at(&handle, anchor_x, anchor_y, icon_rect);
+                        };
                         match button {
                             MouseButton::Left => {
-                                commands::hide_tray_menu_immediate(&handle);
-                                tauri::async_runtime::spawn(async move {
-                                    let _ = commands::trigger_region_selection(handle).await;
-                                });
-                            }
-                            MouseButton::Right => {
-                                let click_x = position.x.round() as i32;
-                                let click_y = position.y.round() as i32;
-                                let scale = get_scale_for_point(click_x, click_y);
-                                let rx = rect.position.to_physical::<i32>(scale);
-                                let rs = rect.size.to_physical::<u32>(scale);
-                                let candidate_rect = if rs.width > 0 && rs.height > 0 {
-                                    Some(LogicalRect {
-                                        x: rx.x,
-                                        y: rx.y,
-                                        width: rs.width as i32,
-                                        height: rs.height as i32,
-                                    })
-                                } else {
-                                    None
+                                let action = {
+                                    let state = handle.state::<AppState>();
+                                    let guard = state
+                                        .0
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    guard.settings.tray_click_action.clone()
                                 };
-                                let (anchor_x, anchor_y, icon_rect) =
-                                    commands::resolve_tray_anchor(click_x, click_y, candidate_rect, scale);
-                                commands::toggle_tray_menu_at(&handle, anchor_x, anchor_y, icon_rect);
+                                match action.as_str() {
+                                    "capture" => {
+                                        commands::hide_tray_menu_immediate(&handle);
+                                        tauri::async_runtime::spawn(async move {
+                                            let _ = commands::trigger_region_selection(handle).await;
+                                        });
+                                    }
+                                    "studio" => {
+                                        commands::hide_tray_menu_immediate(&handle);
+                                        commands::show_main_window(&handle);
+                                    }
+                                    _ => open_menu(),
+                                }
                             }
+                            MouseButton::Right => open_menu(),
                             _ => {}
                         }
                     }

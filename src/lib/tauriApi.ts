@@ -54,6 +54,7 @@ export async function getSettings(): Promise<AppSettings> {
       default_export_dir: null,
       stitch_min_confidence: 0.78,
       auto_scroll_speed: "normal",
+      tray_click_action: "menu",
       launch_on_startup: false,
       capture_hotkey: "F9",
       capture_hotkey_alt: "Ctrl+Alt+S",
@@ -381,13 +382,13 @@ export async function clearRecentCaptures(): Promise<void> {
 
 export async function getAppVersion(): Promise<string> {
   if (!isTauriRuntime()) {
-    return "0.5.5";
+    return "0.5.6";
   }
   try {
     const { getVersion } = await import("@tauri-apps/api/app");
     return await getVersion();
   } catch {
-    return "0.5.5";
+    return "0.5.6";
   }
 }
 
@@ -413,7 +414,7 @@ export async function getTrayMenuState(): Promise<TrayMenuStatePayload> {
       theme: saved === "light" ? "light" : "dark",
       capture_hotkey: "F9",
       capture_hotkey_alt: "Ctrl+Alt+S",
-      version: "0.5.5",
+      version: "0.5.6",
     };
   }
   return tauriInvoke<TrayMenuStatePayload>("get_tray_menu_state");

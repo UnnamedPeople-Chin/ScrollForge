@@ -127,12 +127,14 @@ export interface DocumentState {
 }
 
 export type AutoScrollSpeed = "slow" | "normal" | "fast";
+export type TrayClickAction = "menu" | "capture" | "studio";
 
 export interface AppSettings {
   theme: ThemeMode;
   default_export_dir: string | null;
   stitch_min_confidence: number;
   auto_scroll_speed: AutoScrollSpeed;
+  tray_click_action: TrayClickAction;
   launch_on_startup: boolean;
   capture_hotkey: string;
   capture_hotkey_alt: string;

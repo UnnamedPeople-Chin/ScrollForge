@@ -42,7 +42,7 @@ export function TrayMenuView() {
   );
   const [hotkey, setHotkey] = useState<string>("F9");
   const [hotkeyAlt, setHotkeyAlt] = useState<string>("Ctrl+Alt+S");
-  const [version, setVersion] = useState<string>("0.5.5");
+  const [version, setVersion] = useState<string>("0.5.6");
   const menuRef = useRef<HTMLDivElement>(null);
   const closingRef = useRef<boolean>(false);
   const visibleRef = useRef<boolean>(true);
@@ -77,7 +77,7 @@ export function TrayMenuView() {
       setTheme(nextTheme);
       setHotkey(st.capture_hotkey || "F9");
       setHotkeyAlt(st.capture_hotkey_alt || "");
-      setVersion(st.version || "0.5.5");
+      setVersion(st.version || "0.5.6");
       applyOverlayTheme(nextTheme);
       setVisible(true);
     },

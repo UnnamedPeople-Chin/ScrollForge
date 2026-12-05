@@ -31,7 +31,7 @@ use crate::history::{
     remove_recent, RecentCaptureEntry,
 };
 use crate::ocr::OcrExtractResult;
-use crate::settings::{format_hotkey_hint, parse_hotkey_spec, save_settings, AppSettings};
+use crate::settings::{format_tray_tooltip, parse_hotkey_spec, save_settings, AppSettings};
 use crate::state::{
     AppState, CaptureCompletedPayload, CapturePhase, ImagePayload, SessionState,
 };
@@ -731,11 +731,8 @@ pub fn update_settings(
         guard.settings = clean.clone();
     }
 
-    let hint = format_hotkey_hint(&clean);
     if let Some(tray) = app.tray_by_id("scrollforge-tray") {
-        let _ = tray.set_tooltip(Some(format!(
-            "ScrollForge (Left-click or {hint} to capture)"
-        )));
+        let _ = tray.set_tooltip(Some(format_tray_tooltip(&clean)));
     }
     let _ = app.emit("settings-updated", &clean);
 

@@ -7,6 +7,7 @@ import { isTauriRuntime, pickExportDirDialog } from "../lib/tauriApi";
 import type {
   AppSettings,
   AutoScrollSpeed,
+  TrayClickAction,
   UpdateInfo,
   UpdateStatus,
 } from "../types/studio";
@@ -36,6 +37,12 @@ const SPEED_OPTIONS: Array<{ value: AutoScrollSpeed; label: string }> = [
   { value: "slow", label: "Slow" },
   { value: "normal", label: "Normal" },
   { value: "fast", label: "Fast" },
+];
+
+const TRAY_CLICK_OPTIONS: Array<{ value: TrayClickAction; label: string }> = [
+  { value: "menu", label: "Open menu" },
+  { value: "capture", label: "Capture" },
+  { value: "studio", label: "Open Studio" },
 ];
 
 const UPDATE_NOTE_KIND_LABELS: Record<ChangeKind, string> = {
@@ -69,8 +76,10 @@ export function SettingsModal({
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
   const updatesRef = useRef<HTMLDivElement>(null);
   const speedSegRef = useRef<HTMLDivElement>(null);
+  const traySegRef = useRef<HTMLDivElement>(null);
   const modalMount = useAnimatedMount(open, 150);
   const speedPill = useSlidingIndicator(speedSegRef, draft.auto_scroll_speed, modalMount.mounted);
+  const trayPill = useSlidingIndicator(traySegRef, draft.tray_click_action, modalMount.mounted);
 
   useEffect(() => {
     if (open) {
@@ -283,6 +292,42 @@ export function SettingsModal({
               <span className="mono text-[11px]" style={{ color: "var(--tx)", minWidth: 36 }}>
                 {draft.stitch_min_confidence.toFixed(2)}
               </span>
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div className="setting-label">Tray icon left-click</div>
+              <div className="setting-desc">Action when clicking the system tray icon</div>
+            </div>
+            <div
+              ref={traySegRef}
+              className="shape-seg"
+              data-pill-ready={trayPill.ready ? "true" : undefined}
+              role="radiogroup"
+              aria-label="Tray icon left-click"
+            >
+              {trayPill.ready && trayPill.style && (
+                <span
+                  className={`sliding-pill ${trayPill.animated ? "is-animated" : ""}`}
+                  style={trayPill.style}
+                  aria-hidden="true"
+                />
+              )}
+              {TRAY_CLICK_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="radio"
+                  data-pill-key={opt.value}
+                  aria-checked={draft.tray_click_action === opt.value}
+                  className={draft.tray_click_action === opt.value ? "on" : ""}
+                  style={{ width: "auto", padding: "0 9px", whiteSpace: "nowrap" }}
+                  onClick={() => setDraft((prev) => ({ ...prev, tray_click_action: opt.value }))}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
           </div>
 

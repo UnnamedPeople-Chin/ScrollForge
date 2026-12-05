@@ -37,6 +37,15 @@ describe("ScrollForge Studio App", () => {
     fireEvent.click(fastBtn);
     expect(fastBtn).toHaveAttribute("aria-checked", "true");
 
+    const openMenuTrayBtn = screen.getByRole("radio", { name: "Open menu" });
+    const captureTrayBtn = screen.getByRole("radio", { name: "Capture" });
+    const openStudioTrayBtn = screen.getByRole("radio", { name: "Open Studio" });
+    expect(openMenuTrayBtn).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(captureTrayBtn);
+    expect(captureTrayBtn).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(openStudioTrayBtn);
+    expect(openStudioTrayBtn).toHaveAttribute("aria-checked", "true");
+
     const startupSwitch = screen.getByRole("switch", { name: "Launch on Windows startup" });
     fireEvent.click(startupSwitch);
     expect(startupSwitch).toHaveAttribute("aria-checked", "true");
@@ -316,8 +325,8 @@ describe("ScrollForge Studio App", () => {
     fireEvent.click(screen.getByRole("button", { name: "What's New" }));
     const changelogDialog = await screen.findByRole("dialog", { name: "Changelog" });
     expect(changelogDialog).toBeInTheDocument();
+    expect(screen.getByText("Configurable Tray Left-Click Action")).toBeInTheDocument();
     expect(screen.getByText("In-App Changelog & Release Notes")).toBeInTheDocument();
-    expect(screen.getByText("Long Auto-Scroll Stitch Reliability")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
@@ -326,18 +335,18 @@ describe("ScrollForge Studio App", () => {
   });
 
   it("auto-opens What's New dialog once after an update and toggles earlier releases", async () => {
-    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.4");
+    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.5");
     render(<App />);
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(screen.getByText("Updated from v0.5.4")).toBeInTheDocument();
-    expect(screen.getByText("In-App Changelog & Release Notes")).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.5");
+    expect(screen.getByText("Updated from v0.5.5")).toBeInTheDocument();
+    expect(screen.getByText("Configurable Tray Left-Click Action")).toBeInTheDocument();
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.6");
 
     const toggleBtn = screen.getByRole("button", { name: /Show earlier releases/i });
     fireEvent.click(toggleBtn);
-    expect(screen.getByText("Long Auto-Scroll Stitch Reliability")).toBeInTheDocument();
+    expect(screen.getByText("In-App Changelog & Release Notes")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Got it/i }));
     await waitFor(() => {
@@ -351,6 +360,6 @@ describe("ScrollForge Studio App", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.5");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.6");
   });
 });
