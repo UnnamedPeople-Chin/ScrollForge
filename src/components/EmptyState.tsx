@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { Icon } from "../lib/icons";
+import { BrandMark, Icon } from "../lib/icons";
 import type { RecentCaptureEntry } from "../types/studio";
 
 interface EmptyStateProps {
@@ -45,7 +45,7 @@ export function EmptyState({
     <div className="empty-layout">
       <div className={`empty-card ${dragActive ? "drag-over" : ""}`}>
         <div className="empty-icon" aria-hidden="true">
-          <Icon name="capture" size={24} />
+          <BrandMark size={52} />
         </div>
         <h2 className="empty-title">No capture yet</h2>
         <p className="empty-body">

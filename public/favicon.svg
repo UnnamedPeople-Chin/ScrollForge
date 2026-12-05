@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="sf-bg" x1="64" y1="16" x2="448" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#202B12" />
+      <stop offset="48%" stop-color="#11160B" />
+      <stop offset="100%" stop-color="#080A06" />
+    </linearGradient>
+    <radialGradient id="sf-glow" cx="50%" cy="18%" r="68%">
+      <stop offset="0%" stop-color="#C9F31D" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#C9F31D" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="sf-rim" x1="256" y1="16" x2="256" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6B8F29" stop-opacity="0.9" />
+      <stop offset="45%" stop-color="#2E3F15" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#1A240C" stop-opacity="0.92" />
+    </linearGradient>
+    <linearGradient id="sf-top" x1="120" y1="98" x2="352" y2="288" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EEFF7A" />
+      <stop offset="45%" stop-color="#C9F31D" />
+      <stop offset="100%" stop-color="#9BD10A" />
+    </linearGradient>
+    <linearGradient id="sf-bot" x1="230" y1="224" x2="392" y2="414" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D7FF36" />
+      <stop offset="55%" stop-color="#B6E60F" />
+      <stop offset="100%" stop-color="#7BB006" />
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="114" fill="url(#sf-bg)" />
+  <rect x="16" y="16" width="480" height="480" rx="114" fill="url(#sf-glow)" />
+  <rect x="21" y="21" width="470" height="470" rx="109" stroke="url(#sf-rim)" stroke-width="10" />
+  <path fill="url(#sf-top)" d="M 176 98 H 392 L 340 164 H 208 A 16 16 0 0 0 192 180 V 207 A 16 16 0 0 0 208 223 H 270 L 204 289 H 176 A 54 54 0 0 1 122 235 V 152 A 54 54 0 0 1 176 98 Z" />
+  <path fill="url(#sf-bot)" d="M 336 414 H 120 L 172 348 H 304 A 16 16 0 0 0 320 332 V 305 A 16 16 0 0 0 304 289 H 242 L 308 223 H 336 A 54 54 0 0 1 390 277 V 360 A 54 54 0 0 1 336 414 Z" />
+</svg>

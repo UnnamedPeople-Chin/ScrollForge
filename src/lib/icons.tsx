@@ -1,4 +1,4 @@
-import type { SVGProps } from "react";
+import { useId, type SVGProps } from "react";
 
 export type IconName =
   | "select"
@@ -125,5 +125,100 @@ export function CopyMorphIcon({ copied, size = 16 }: { copied: boolean; size?: n
         <Icon name="check" size={size} />
       </span>
     </span>
+  );
+}
+
+interface BrandMarkProps extends Omit<SVGProps<SVGSVGElement>, "width" | "height"> {
+  size?: number;
+}
+
+export function BrandMark({ size = 24, ...rest }: BrandMarkProps) {
+  const uid = useId();
+  const compact = size <= 28;
+  const inset = compact ? 10 : 16;
+  const box = 512 - inset * 2;
+  const rx = 114;
+  const rimSw = compact ? 14 : 10;
+  const rimIn = inset + rimSw / 2;
+  const rimBox = box - rimSw;
+  const rimRx = rx - rimSw / 2;
+
+  const bgId = `${uid}-bg`;
+  const glowId = `${uid}-glow`;
+  const rimId = `${uid}-rim`;
+  const topId = `${uid}-top`;
+  const botId = `${uid}-bot`;
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 512 512"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+      data-brand-mark="scrollforge"
+      {...rest}
+    >
+      <defs>
+        <linearGradient
+          id={bgId}
+          x1="64"
+          y1={inset}
+          x2="448"
+          y2={inset + box}
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#202B12" />
+          <stop offset="48%" stopColor="#11160B" />
+          <stop offset="100%" stopColor="#080A06" />
+        </linearGradient>
+        <radialGradient id={glowId} cx="50%" cy="18%" r="68%">
+          <stop offset="0%" stopColor="#C9F31D" stopOpacity="0.18" />
+          <stop offset="100%" stopColor="#C9F31D" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient
+          id={rimId}
+          x1="256"
+          y1={inset}
+          x2="256"
+          y2={inset + box}
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#6B8F29" stopOpacity="0.92" />
+          <stop offset="45%" stopColor="#2E3F15" stopOpacity="0.74" />
+          <stop offset="100%" stopColor="#1A240C" stopOpacity="0.92" />
+        </linearGradient>
+        <linearGradient id={topId} x1="120" y1="98" x2="352" y2="288" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#EEFF7A" />
+          <stop offset="45%" stopColor="#C9F31D" />
+          <stop offset="100%" stopColor="#9BD10A" />
+        </linearGradient>
+        <linearGradient id={botId} x1="230" y1="224" x2="392" y2="414" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#D7FF36" />
+          <stop offset="55%" stopColor="#B6E60F" />
+          <stop offset="100%" stopColor="#7BB006" />
+        </linearGradient>
+      </defs>
+      <rect x={inset} y={inset} width={box} height={box} rx={rx} fill={`url(#${bgId})`} />
+      <rect x={inset} y={inset} width={box} height={box} rx={rx} fill={`url(#${glowId})`} />
+      <rect
+        x={rimIn}
+        y={rimIn}
+        width={rimBox}
+        height={rimBox}
+        rx={rimRx}
+        stroke={`url(#${rimId})`}
+        strokeWidth={rimSw}
+      />
+      <path
+        fill={`url(#${topId})`}
+        d="M 176 98 H 392 L 340 164 H 208 A 16 16 0 0 0 192 180 V 207 A 16 16 0 0 0 208 223 H 270 L 204 289 H 176 A 54 54 0 0 1 122 235 V 152 A 54 54 0 0 1 176 98 Z"
+      />
+      <path
+        fill={`url(#${botId})`}
+        d="M 336 414 H 120 L 172 348 H 304 A 16 16 0 0 0 320 332 V 305 A 16 16 0 0 0 304 289 H 242 L 308 223 H 336 A 54 54 0 0 1 390 277 V 360 A 54 54 0 0 1 336 414 Z"
+      />
+    </svg>
   );
 }

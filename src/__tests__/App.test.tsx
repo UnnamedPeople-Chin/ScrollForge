@@ -285,5 +285,21 @@ describe("ScrollForge Studio App", () => {
     await waitFor(() => {
       expect(document.querySelector(".tray-card")).toHaveAttribute("data-state", "open");
     });
+
+    expect(document.querySelector('.tray-logo svg[data-brand-mark="scrollforge"]')).toBeInTheDocument();
+  });
+
+  it("renders synchronized BrandMark in Header and EmptyState with unique SVG gradient IDs", () => {
+    render(<App />);
+    const headerMark = document.querySelector('.studio-logo svg[data-brand-mark="scrollforge"]');
+    const emptyMark = document.querySelector('.empty-icon svg[data-brand-mark="scrollforge"]');
+    expect(headerMark).toBeInTheDocument();
+    expect(emptyMark).toBeInTheDocument();
+
+    const gradientIds = Array.from(document.querySelectorAll("defs linearGradient, defs radialGradient")).map(
+      (el) => el.id,
+    );
+    expect(gradientIds.length).toBeGreaterThanOrEqual(10);
+    expect(new Set(gradientIds).size).toBe(gradientIds.length);
   });
 });

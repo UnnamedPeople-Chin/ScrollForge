@@ -1,6 +1,6 @@
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Icon } from "../lib/icons";
+import { BrandMark, Icon } from "../lib/icons";
 import {
   closeTrayMenu,
   getSettings,
@@ -42,7 +42,7 @@ export function TrayMenuView() {
   );
   const [hotkey, setHotkey] = useState<string>("F9");
   const [hotkeyAlt, setHotkeyAlt] = useState<string>("Ctrl+Alt+S");
-  const [version, setVersion] = useState<string>("0.5.2");
+  const [version, setVersion] = useState<string>("0.5.3");
   const menuRef = useRef<HTMLDivElement>(null);
   const closingRef = useRef<boolean>(false);
   const visibleRef = useRef<boolean>(true);
@@ -77,7 +77,7 @@ export function TrayMenuView() {
       setTheme(nextTheme);
       setHotkey(st.capture_hotkey || "F9");
       setHotkeyAlt(st.capture_hotkey_alt || "");
-      setVersion(st.version || "0.5.2");
+      setVersion(st.version || "0.5.3");
       applyOverlayTheme(nextTheme);
       setVisible(true);
     },
@@ -239,7 +239,7 @@ export function TrayMenuView() {
         <div className="tray-head">
           <div className="tray-brand">
             <span className="tray-logo" aria-hidden="true">
-              <Icon name="capture" size={13} />
+              <BrandMark size={22} />
             </span>
             <span className="tray-brand-name">ScrollForge</span>
             <span className="tray-ver mono">v{version}</span>

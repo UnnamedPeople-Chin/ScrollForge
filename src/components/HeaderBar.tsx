@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Icon } from "../lib/icons";
+import { BrandMark, Icon } from "../lib/icons";
 import { useAnimatedMount } from "../lib/motion";
 import type { RecentCaptureEntry, ThemeMode } from "../types/studio";
 
@@ -66,7 +66,7 @@ export function HeaderBar({
     <header className="studio-header">
       <div className="studio-brand">
         <span className="studio-logo" aria-hidden="true">
-          <Icon name="capture" size={14} />
+          <BrandMark size={24} />
         </span>
         <span>ScrollForge</span>
       </div>
