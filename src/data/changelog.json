@@ -1,0 +1,146 @@
+[
+  {
+    "version": "0.5.5",
+    "date": "2026-12-06",
+    "title": "In-App Changelog & Release Notes",
+    "summary": "See what changed right after every update, preview release notes before installing, and browse past updates offline in Settings.",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Automatic What's New dialog opens once after an update to highlight new features, improvements, and fixes."
+      },
+      {
+        "kind": "new",
+        "text": "Browse full release history offline anytime from Settings > Updates via the What's New button."
+      },
+      {
+        "kind": "improved",
+        "text": "Update previews now render structured release notes directly from the changelog before downloading."
+      },
+      {
+        "kind": "improved",
+        "text": "In-app updates automatically open Studio after restart so post-update highlights appear immediately."
+      }
+    ]
+  },
+  {
+    "version": "0.5.4",
+    "date": "2026-12-05",
+    "title": "Long Auto-Scroll Stitch Reliability",
+    "summary": "Eliminated false scroll gaps on long fixed-wallpaper chats with sticky date pills and animated stickers.",
+    "changes": [
+      {
+        "kind": "fixed",
+        "text": "Multi-zone overlap matching avoids sticky date pills and floating headers that previously triggered false low-overlap gaps."
+      },
+      {
+        "kind": "fixed",
+        "text": "Joint-RGB wallpaper consensus recovers busy static chat backgrounds more reliably on long captures."
+      },
+      {
+        "kind": "fixed",
+        "text": "Animated stickers and spinners no longer starve the auto-scroll settle timer or fail strict overlap checks."
+      },
+      {
+        "kind": "improved",
+        "text": "Bottom floating button overwrite stays synchronized across both the composite and matching canvas."
+      }
+    ]
+  },
+  {
+    "version": "0.5.3",
+    "date": "2026-12-05",
+    "title": "Unified Forge S-Ribbon Icon",
+    "summary": "Redesigned the ScrollForge icon and synchronized it across Windows, the tray popover, and Studio.",
+    "changes": [
+      {
+        "kind": "improved",
+        "text": "Replaced the app icon with the Forge S-Ribbon mark across the taskbar, titlebar, system tray, favicon, and Studio UI."
+      },
+      {
+        "kind": "improved",
+        "text": "Generated crisp multi-resolution Windows ICO frames (16 px to 256 px) tuned for small tray and titlebar legibility."
+      }
+    ]
+  },
+  {
+    "version": "0.5.2",
+    "date": "2026-12-04",
+    "title": "Tray Popover Reliability Fix",
+    "summary": "Hardened right-click tray menu permissions and lifecycle on Windows.",
+    "changes": [
+      {
+        "kind": "fixed",
+        "text": "Added missing Tauri capability permissions so the custom right-click tray popover opens reliably on every click."
+      },
+      {
+        "kind": "fixed",
+        "text": "Prevented premature focus-loss dismissal immediately after right-clicking the system tray icon."
+      }
+    ]
+  },
+  {
+    "version": "0.5.1",
+    "date": "2026-12-04",
+    "title": "Custom Animated Tray Popover",
+    "summary": "Replaced the native Windows tray menu with a fast, theme-matched popover.",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Custom system tray popover with light and dark theme sync, keyboard navigation, and quick actions."
+      },
+      {
+        "kind": "improved",
+        "text": "Smart taskbar-aware positioning keeps the tray popover clear of the tray icon."
+      }
+    ]
+  },
+  {
+    "version": "0.5.0",
+    "date": "2026-12-04",
+    "title": "Quick Copy, AI HD Slices & Studio Motion",
+    "summary": "Faster handoff to AI chats and desktop apps, plus refined studio animations.",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Split Copy menu with Copy PNG path (Ctrl+Shift+C), Copy PNG as file (CF_HDROP), Copy Paginated PDF path, and 1600 px AI HD slices."
+      },
+      {
+        "kind": "improved",
+        "text": "Added fluid reduced-motion-aware transitions across menus, modals, sliding indicators, seams, and export toasts."
+      }
+    ]
+  },
+  {
+    "version": "0.4.0",
+    "date": "2026-12-04",
+    "title": "Windows Native OCR, Auto-Updater & History",
+    "summary": "Offline text extraction, signed GitHub updates, rebindable hotkeys, and recent captures.",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Offline text extraction powered by Windows.Media.Ocr for full images (Ctrl+Shift+T) or dragged marquee selections (O)."
+      },
+      {
+        "kind": "new",
+        "text": "Signed in-app updates via GitHub Releases, live-rebindable global hotkeys, and Recent Captures history."
+      }
+    ]
+  },
+  {
+    "version": "0.3.0",
+    "date": "2026-12-03",
+    "title": "Settings, Pin to Screen & Manual Seam Editor",
+    "summary": "Added always-on-top reference pinning, interactive seam controls, and configurable defaults.",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Pin stitched screenshots as floating always-on-top reference windows (Ctrl+Shift+P)."
+      },
+      {
+        "kind": "new",
+        "text": "Interactive Seams panel to jump between seams, nudge overlaps by 4 px, or drop mismatched frames."
+      }
+    ]
+  }
+]

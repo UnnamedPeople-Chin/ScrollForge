@@ -1,10 +1,14 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { ToastStack } from "../components/Toast";
 import { TrayMenuView } from "../components/TrayMenuView";
+import { LAST_SEEN_VERSION_KEY } from "../lib/changelog";
 
 describe("ScrollForge Studio App", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
   it("renders empty state with disabled editor/export buttons and toggles theme", () => {
     render(<App />);
 
@@ -301,5 +305,52 @@ describe("ScrollForge Studio App", () => {
     );
     expect(gradientIds.length).toBeGreaterThanOrEqual(10);
     expect(new Set(gradientIds).size).toBe(gradientIds.length);
+  });
+
+  it("opens Changelog history from Settings and closes with Escape", async () => {
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "What's New" }));
+    const changelogDialog = await screen.findByRole("dialog", { name: "Changelog" });
+    expect(changelogDialog).toBeInTheDocument();
+    expect(screen.getByText("In-App Changelog & Release Notes")).toBeInTheDocument();
+    expect(screen.getByText("Long Auto-Scroll Stitch Reliability")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Changelog" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("auto-opens What's New dialog once after an update and toggles earlier releases", async () => {
+    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.4");
+    render(<App />);
+
+    const dialog = await screen.findByRole("dialog", { name: "What's New" });
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByText("Updated from v0.5.4")).toBeInTheDocument();
+    expect(screen.getByText("In-App Changelog & Release Notes")).toBeInTheDocument();
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.5");
+
+    const toggleBtn = screen.getByRole("button", { name: /Show earlier releases/i });
+    fireEvent.click(toggleBtn);
+    expect(screen.getByText("Long Auto-Scroll Stitch Reliability")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Got it/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "What's New" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("auto-opens What's New once when upgrading from a pre-changelog install", async () => {
+    localStorage.setItem("scrollforge_theme", "dark");
+    render(<App />);
+
+    const dialog = await screen.findByRole("dialog", { name: "What's New" });
+    expect(dialog).toBeInTheDocument();
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.5");
   });
 });

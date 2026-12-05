@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { parseUpdateNotesLines, type ChangeKind } from "../lib/changelog";
 import { formatHotkeyFromEvent } from "../lib/hotkeys";
 import { Icon } from "../lib/icons";
 import { useAnimatedMount, useSlidingIndicator } from "../lib/motion";
@@ -28,6 +29,7 @@ interface SettingsModalProps {
   onCheckUpdates: () => void;
   onInstallUpdate: () => void;
   onOpenReleases: () => void;
+  onOpenChangelog: () => void;
 }
 
 const SPEED_OPTIONS: Array<{ value: AutoScrollSpeed; label: string }> = [
@@ -35,6 +37,12 @@ const SPEED_OPTIONS: Array<{ value: AutoScrollSpeed; label: string }> = [
   { value: "normal", label: "Normal" },
   { value: "fast", label: "Fast" },
 ];
+
+const UPDATE_NOTE_KIND_LABELS: Record<ChangeKind, string> = {
+  new: "New",
+  improved: "Improved",
+  fixed: "Fixed",
+};
 
 export function SettingsModal({
   open,
@@ -54,6 +62,7 @@ export function SettingsModal({
   onCheckUpdates,
   onInstallUpdate,
   onOpenReleases,
+  onOpenChangelog,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [recordingTarget, setRecordingTarget] = useState<"primary" | "secondary" | null>(null);
@@ -412,7 +421,16 @@ export function SettingsModal({
             <div className="update-box">
               <div className="update-row">
                 <div className="min-w-0 flex-1">
-                  <div className="setting-label mono">ScrollForge v{appVersion}</div>
+                  <div className="update-version-row">
+                    <div className="setting-label mono">ScrollForge v{appVersion}</div>
+                    <button
+                      type="button"
+                      className="version-notes-btn"
+                      onClick={onOpenChangelog}
+                    >
+                      What's New
+                    </button>
+                  </div>
                   <div className="setting-desc">
                     {updateStatus === "checking" && "Checking GitHub Releases..."}
                     {updateStatus === "up-to-date" && "You are running the latest version."}
@@ -466,9 +484,32 @@ export function SettingsModal({
                 </div>
               )}
 
-              {updateStatus === "available" && updateInfo?.body && (
-                <div className="update-notes">{updateInfo.body}</div>
-              )}
+              {updateStatus === "available" && updateInfo?.body && (() => {
+                const parsedLines = parseUpdateNotesLines(updateInfo.body);
+                if (parsedLines.length === 0) return null;
+                return (
+                  <div className="update-notes">
+                    <div className="update-notes-head">
+                      What's new in v{updateInfo.version}
+                    </div>
+                    <div className="update-notes-list">
+                      {parsedLines.map((entry, idx) => (
+                        <div
+                          key={`${idx}-${entry.text.slice(0, 24)}`}
+                          className="update-notes-row"
+                        >
+                          {entry.kind !== "note" && (
+                            <span className={`changelog-badge is-${entry.kind}`}>
+                              {UPDATE_NOTE_KIND_LABELS[entry.kind]}
+                            </span>
+                          )}
+                          <span className="update-notes-text">{entry.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>

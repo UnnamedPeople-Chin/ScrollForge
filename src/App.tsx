@@ -16,6 +16,14 @@ import { StatusFooter } from "./components/StatusFooter";
 import { ToastStack, type ToastItem } from "./components/Toast";
 import { ToolDock } from "./components/ToolDock";
 import { TrayMenuView } from "./components/TrayMenuView";
+import { WhatsNewModal } from "./components/WhatsNewModal";
+import {
+  clearPendingUpdateMarker,
+  detectPostUpdate,
+  markPendingUpdateFrom,
+  markVersionSeen,
+  readPriorInstallMarker,
+} from "./lib/changelog";
 import {
   addAnnotation,
   applyCrop,
@@ -63,6 +71,7 @@ import {
   revealInFolder,
   saveAllFramesDialog,
   saveCompositeDialog,
+  showStudioWindow,
   takeLatestCapture,
   updateSettings,
   type UpdateCheckHandle,
@@ -195,15 +204,20 @@ function StudioApp() {
   const [restitching, setRestitching] = useState<boolean>(false);
   const [ocrModal, setOcrModal] = useState<OcrModalState>(EMPTY_OCR_MODAL);
   const [recentCaptures, setRecentCaptures] = useState<RecentCaptureEntry[]>([]);
-  const [appVersion, setAppVersion] = useState<string>("0.5.4");
+  const [appVersion, setAppVersion] = useState<string>("0.5.5");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const [whatsNewOpen, setWhatsNewOpen] = useState<boolean>(false);
+  const [whatsNewMode, setWhatsNewMode] = useState<"post-update" | "history">("post-update");
+  const [whatsNewFromVersion, setWhatsNewFromVersion] = useState<string | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastLoadedRef = useRef<string | null>(null);
+  const hadPriorInstallRef = useRef<boolean>(readPriorInstallMarker());
+  const whatsNewCheckedRef = useRef<boolean>(false);
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   const docRef = useRef<DocumentState | null>(null);
   const baseImageRef = useRef<HTMLImageElement | null>(null);
@@ -317,15 +331,34 @@ function StudioApp() {
       }
     });
 
+    void getAppVersion().then((v) => {
+      if (disposed) return;
+      setAppVersion(v);
+      if (whatsNewCheckedRef.current) return;
+      whatsNewCheckedRef.current = true;
+      const decision = detectPostUpdate({
+        currentVersion: v,
+        hadPriorInstall: hadPriorInstallRef.current,
+      });
+      if (decision.shouldRecordSilently) {
+        markVersionSeen(v);
+      } else if (decision.shouldShow) {
+        setWhatsNewMode("post-update");
+        setWhatsNewFromVersion(decision.fromVersion);
+        setWhatsNewOpen(true);
+        markVersionSeen(v);
+        if (isTauriRuntime()) {
+          void showStudioWindow();
+        }
+      }
+    });
+
     if (isTauriRuntime()) {
       void getDefaultExportDir().then((dir) => {
         if (!disposed) setResolvedExportDir(dir);
       });
       void getRecentCaptures().then((list) => {
         if (!disposed) setRecentCaptures(list);
-      });
-      void getAppVersion().then((v) => {
-        if (!disposed) setAppVersion(v);
       });
       void listenEvent<void>("recent-captures-updated", () => {
         void getRecentCaptures().then((list) => {
@@ -1091,6 +1124,7 @@ function StudioApp() {
     setUpdateStatus("downloading");
     setUpdateError(null);
     setUpdateProgress(0);
+    markPendingUpdateFrom(appVersion);
     try {
       await handle.downloadAndInstall((pct) => {
         setUpdateProgress(pct);
@@ -1099,10 +1133,11 @@ function StudioApp() {
         }
       });
     } catch (err) {
+      clearPendingUpdateMarker();
       setUpdateStatus("error");
       setUpdateError(err instanceof Error ? err.message : String(err));
     }
-  }, [handleCheckUpdates]);
+  }, [appVersion, handleCheckUpdates]);
 
   const applyRestitch = useCallback(
     async (nextDropped: number[], nextNudges: Record<number, number>) => {
@@ -1264,7 +1299,7 @@ function StudioApp() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (settingsOpen || ocrModal.open) return;
+      if (settingsOpen || ocrModal.open || whatsNewOpen) return;
       if (isEditableTarget(e.target)) return;
 
       if (e.key === " " && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -1399,6 +1434,7 @@ function StudioApp() {
     selectedId,
     settingsOpen,
     ocrModal.open,
+    whatsNewOpen,
     stepZoom,
     tool,
   ]);
@@ -1671,6 +1707,30 @@ function StudioApp() {
         }}
         onCheckUpdates={() => void handleCheckUpdates()}
         onInstallUpdate={() => void handleInstallUpdate()}
+        onOpenReleases={() => {
+          void openReleasesPage().catch((err) =>
+            pushToast({
+              kind: "error",
+              message: "Couldn't open Releases page",
+              subtitle: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }}
+        onOpenChangelog={() => {
+          setSettingsSaveError(null);
+          setSettingsOpen(false);
+          setWhatsNewMode("history");
+          setWhatsNewFromVersion(null);
+          setWhatsNewOpen(true);
+        }}
+      />
+
+      <WhatsNewModal
+        open={whatsNewOpen}
+        mode={whatsNewMode}
+        currentVersion={appVersion}
+        fromVersion={whatsNewFromVersion}
+        onClose={() => setWhatsNewOpen(false)}
         onOpenReleases={() => {
           void openReleasesPage().catch((err) =>
             pushToast({
