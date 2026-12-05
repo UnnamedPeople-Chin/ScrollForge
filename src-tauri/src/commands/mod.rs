@@ -155,6 +155,16 @@ pub fn auto_scroll_wheel_delta(logical_h: i32, up: bool) -> i32 {
     auto_scroll_wheel_delta_with_speed(logical_h, up, "normal")
 }
 
+/// Prevents continuous local motion (animated stickers, GIFs, spinners) from resetting the settle
+/// timer indefinitely and causing auto-scroll to double-scroll past an uncaptured frame.
+pub fn should_force_capture_before_auto_scroll(
+    waiting_for_scroll: bool,
+    pending_dirty: bool,
+    auto_elapsed_ms: u64,
+) -> bool {
+    waiting_for_scroll && pending_dirty && auto_elapsed_ms >= 650
+}
+
 /// Computes a HUD position `(x, y)` in the same coordinate space as `rect` and `primary_avail`
 /// that does not intersect `rect`. Checks below, above, right, left on `primary_avail`, then
 /// any other monitor work area. Returns `None` if no non-overlapping slot exists.
@@ -1127,12 +1137,21 @@ async fn setup_scroll_capture_inner(
             };
 
             let diff_live = frame_diff_mae(&curr, &last_grab);
-            if diff_live > 1.8 {
+            let force_capture = auto_flag.load(Ordering::SeqCst)
+                && should_force_capture_before_auto_scroll(
+                    waiting_for_scroll,
+                    pending_dirty,
+                    last_auto_tick.elapsed().as_millis() as u64,
+                );
+            if diff_live > 1.8 && !force_capture {
                 pending_dirty = true;
                 last_grab = curr;
                 last_change = Instant::now();
-            } else if pending_dirty && last_change.elapsed() >= Duration::from_millis(130) {
+            } else if force_capture
+                || (pending_dirty && last_change.elapsed() >= Duration::from_millis(130))
+            {
                 pending_dirty = false;
+                last_grab = curr.clone();
                 let state_ref = app_handle.state::<AppState>();
                 let (appended, count) = {
                     let mut guard = lock_state(&state_ref);
@@ -2203,6 +2222,14 @@ mod tests {
         assert_eq!(auto_scroll_wheel_delta_with_speed(1000, false, "slow"), -360);
         assert_eq!(auto_scroll_wheel_delta_with_speed(1000, false, "fast"), -720);
         assert_eq!(auto_scroll_wheel_delta_with_speed(1000, true, "fast"), 720);
+    }
+
+    #[test]
+    fn force_capture_breaks_animated_settle_starvation() {
+        assert!(!should_force_capture_before_auto_scroll(false, true, 900));
+        assert!(!should_force_capture_before_auto_scroll(true, false, 900));
+        assert!(!should_force_capture_before_auto_scroll(true, true, 500));
+        assert!(should_force_capture_before_auto_scroll(true, true, 650));
     }
 
     #[test]

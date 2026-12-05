@@ -1,6 +1,6 @@
 [package]
 name = "scrollforge"
-version = "0.5.3"
+version = "0.5.4"
 description = "Open-source Windows scrolling screenshot capture, stitching, and annotation studio."
 authors = ["Jizdan Yuflikh Rachmat"]
 edition = "2021"

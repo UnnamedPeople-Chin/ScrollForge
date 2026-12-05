@@ -241,7 +241,13 @@ impl ScrollStitcher {
                         let take_h = tail_h.min(remaining);
                         canvas = replace_and_append_rows(canvas, overwrite, curr, ov - overwrite, ov + take_h);
                         if let (Some(mc), Some(mcurr)) = (match_canvas.take(), masked_curr) {
-                            match_canvas = Some(replace_and_append_rows(mc, 0, mcurr, ov, ov + take_h));
+                            match_canvas = Some(replace_and_append_rows(
+                                mc,
+                                overwrite,
+                                mcurr,
+                                ov - overwrite,
+                                ov + take_h,
+                            ));
                         }
                         used_frames += 1;
                         last_stitched_idx = frame_idx;
@@ -515,23 +521,53 @@ impl ScrollStitcher {
             return (None, 0.0);
         }
 
-        let mut best_ty = 0u32;
-        let mut best_std = -1.0f32;
-        let max_ty = (curr_h - patch_h).min(curr_h / 2);
-        let mut ty = 0u32;
-        while ty <= max_ty {
-            let s = region_rgb_stddev(curr, ty, ty + patch_h, x_start, match_w);
-            if s > best_std {
-                best_std = s;
-                best_ty = ty;
+        let max_ty = (curr_h - patch_h).min((curr_h * 2) / 3);
+        // Probe multiple well-spaced template zones, starting below the top sticky date-pill band (~48px),
+        // with a top-edge fallback so small manual overlaps still match cleanly.
+        let safe_top = if curr_h >= 240 {
+            52u32.min(curr_h / 5)
+        } else {
+            0
+        };
+        let zones: [(u32, u32); 4] = [
+            (safe_top, (curr_h / 3).max(safe_top).min(max_ty)),
+            (
+                (curr_h / 4).max(safe_top + patch_h).min(max_ty),
+                (curr_h / 2).min(max_ty),
+            ),
+            ((curr_h / 2).min(max_ty), max_ty),
+            (0, safe_top.min(max_ty)),
+        ];
+
+        let mut templates: Vec<u32> = Vec::with_capacity(4);
+        for (z_start, z_end) in zones {
+            if z_start > z_end {
+                continue;
             }
-            if s >= 12.0 {
-                break;
+            let mut best_ty = z_start;
+            let mut best_std = -1.0f32;
+            let mut ty = z_start;
+            while ty <= z_end {
+                let s = region_rgb_stddev(curr, ty, ty + patch_h, x_start, match_w);
+                if s > best_std {
+                    best_std = s;
+                    best_ty = ty;
+                }
+                if s >= 12.0 {
+                    break;
+                }
+                ty += 8;
             }
-            ty += 8;
+            if best_std >= 1.5
+                && templates
+                    .iter()
+                    .all(|&prev| prev.abs_diff(best_ty) >= patch_h / 2)
+            {
+                templates.push(best_ty);
+            }
         }
 
-        if best_std < 1.5 {
+        if templates.is_empty() {
             return (None, 0.0);
         }
 
@@ -542,25 +578,10 @@ impl ScrollStitcher {
 
         let search_top = canvas.height() - search_h;
         let max_match_y = search_h - patch_h;
-
-        let patch_gray = to_gray_strip(curr, best_ty, patch_h, x_start, match_w);
-        let patch_mean = patch_gray.iter().sum::<f32>() / (patch_gray.len() as f32);
-        let mut patch_centered = Vec::with_capacity(patch_gray.len());
-        let mut patch_norm_sq = 0.0f64;
-        for &v in &patch_gray {
-            let d = (v - patch_mean) as f64;
-            patch_centered.push(d as f32);
-            patch_norm_sq += d * d;
-        }
-        let patch_norm = patch_norm_sq.sqrt();
-        if patch_norm <= 1e-3 {
-            return (None, 0.0);
-        }
-
         let search_gray = to_gray_strip(canvas, search_top, search_h, x_start, match_w);
         let stride = match_w as usize;
 
-        // Precompute per-row sums and squared sums for O(1) window variance lookup.
+        // Precompute per-row sums and squared sums once across all template zones for O(1) window variance lookup.
         let mut pref_sum = vec![0.0f64; (search_h + 1) as usize];
         let mut pref_sq = vec![0.0f64; (search_h + 1) as usize];
         for r in 0..search_h as usize {
@@ -577,98 +598,139 @@ impl ScrollStitcher {
         }
 
         let n_pixels = (patch_h as usize * stride) as f64;
-
-        let eval_ncc = |match_y: u32, x_step: usize, y_step: usize| -> Option<(u32, f32)> {
-            let canvas_match_y = search_top + match_y;
-            let canvas_start_y = canvas_match_y as i64 - best_ty as i64;
-            let overlap = canvas.height() as i64 - canvas_start_y;
-            if overlap < 8 || overlap > curr_h as i64 || canvas_start_y < 0 {
-                return None;
-            }
-
-            let y0 = match_y as usize;
-            let y1 = y0 + patch_h as usize;
-            let sum_s = pref_sum[y1] - pref_sum[y0];
-            let sum_sq = pref_sq[y1] - pref_sq[y0];
-            let var_s = (sum_sq - (sum_s * sum_s) / n_pixels).max(0.0);
-            let norm_s = var_s.sqrt();
-            if norm_s <= 1e-3 {
-                return Some((overlap as u32, 0.0));
-            }
-
-            let mut dot = 0.0f64;
-            let mut pr = 0usize;
-            while pr < patch_h as usize {
-                let s_row = &search_gray[(y0 + pr) * stride..(y0 + pr + 1) * stride];
-                let t_row = &patch_centered[pr * stride..(pr + 1) * stride];
-                let mut c = 0usize;
-                while c < stride {
-                    dot += (s_row[c] as f64) * (t_row[c] as f64);
-                    c += x_step;
-                }
-                pr += y_step;
-            }
-            let scale = (x_step * y_step) as f64;
-            let score = ((dot * scale) / (norm_s * patch_norm)) as f32;
-            Some((overlap as u32, score))
-        };
-
-        // Coarse scan (step 2) to shortlist valid scroll offsets quickly.
-        let mut coarse: Vec<(u32, f32)> = Vec::new();
-        let mut my = 0u32;
-        while my <= max_match_y {
-            if let Some((_, score)) = eval_ncc(my, 2, 2) {
-                coarse.push((my, score));
-            }
-            my += 2;
-        }
-        if coarse.is_empty() {
-            return (None, 0.0);
-        }
-
-        coarse.sort_by(|a, b| b.1.total_cmp(&a.1));
-
-        let mut peaks: Vec<u32> = Vec::new();
-        for (cand_y, _) in &coarse {
-            if peaks.iter().all(|&p| cand_y.abs_diff(p) >= 6) {
-                peaks.push(*cand_y);
-                if peaks.len() >= 8 {
-                    break;
-                }
-            }
-        }
-
-        // Refine peaks at 1px resolution and validate against full-overlap RGB MAE.
         let mut best_score = 0.0f32;
         let mut best_overlap: Option<u32> = None;
         let mut best_mae = f32::INFINITY;
+        let mut best_overlap_ncc = -1.0f32;
+        let mut mae_cache: HashMap<u32, Option<f32>> = HashMap::new();
 
-        for peak in peaks {
-            let start = peak.saturating_sub(3);
-            let end = (peak + 3).min(max_match_y);
-            for fy in start..=end {
-                let Some((overlap, score)) = eval_ncc(fy, 1, 1) else {
-                    continue;
-                };
-                if score > best_score {
-                    best_score = score;
+        for best_ty in templates {
+            let patch_gray = to_gray_strip(curr, best_ty, patch_h, x_start, match_w);
+            let patch_mean = patch_gray.iter().sum::<f32>() / (patch_gray.len() as f32);
+            let mut patch_centered = Vec::with_capacity(patch_gray.len());
+            let mut patch_norm_sq = 0.0f64;
+            for &v in &patch_gray {
+                let d = (v - patch_mean) as f64;
+                patch_centered.push(d as f32);
+                patch_norm_sq += d * d;
+            }
+            let patch_norm = patch_norm_sq.sqrt();
+            if patch_norm <= 1e-3 {
+                continue;
+            }
+
+            let eval_ncc = |match_y: u32, x_step: usize, y_step: usize| -> Option<(u32, f32)> {
+                let canvas_match_y = search_top + match_y;
+                let canvas_start_y = canvas_match_y as i64 - best_ty as i64;
+                let overlap = canvas.height() as i64 - canvas_start_y;
+                if overlap < 8 || overlap > curr_h as i64 || canvas_start_y < 0 {
+                    return None;
                 }
-                if score < self.min_confidence {
-                    continue;
+
+                let y0 = match_y as usize;
+                let y1 = y0 + patch_h as usize;
+                let sum_s = pref_sum[y1] - pref_sum[y0];
+                let sum_sq = pref_sq[y1] - pref_sq[y0];
+                let var_s = (sum_sq - (sum_s * sum_s) / n_pixels).max(0.0);
+                let norm_s = var_s.sqrt();
+                if norm_s <= 1e-3 {
+                    return Some((overlap as u32, 0.0));
                 }
-                let canvas_start_y = canvas.height() - overlap;
-                if let Some(mae) =
-                    overlap_fg_mae(canvas, canvas_start_y, curr, 0, overlap, x_start, match_w)
-                {
-                    if mae <= self.max_overlap_mae
-                        && (mae + 0.5 < best_mae
-                            || ((mae - best_mae).abs() <= 0.5
-                                && best_overlap.is_none_or(|bo| overlap > bo)))
-                    {
-                        best_mae = mae;
-                        best_overlap = Some(overlap);
+
+                let mut dot = 0.0f64;
+                let mut pr = 0usize;
+                while pr < patch_h as usize {
+                    let s_row = &search_gray[(y0 + pr) * stride..(y0 + pr + 1) * stride];
+                    let t_row = &patch_centered[pr * stride..(pr + 1) * stride];
+                    let mut c = 0usize;
+                    while c < stride {
+                        dot += (s_row[c] as f64) * (t_row[c] as f64);
+                        c += x_step;
+                    }
+                    pr += y_step;
+                }
+                let scale = (x_step * y_step) as f64;
+                let score = ((dot * scale) / (norm_s * patch_norm)) as f32;
+                Some((overlap as u32, score))
+            };
+
+            let mut coarse: Vec<(u32, f32)> = Vec::new();
+            let mut my = 0u32;
+            while my <= max_match_y {
+                if let Some((_, score)) = eval_ncc(my, 2, 2) {
+                    coarse.push((my, score));
+                }
+                my += 2;
+            }
+            if coarse.is_empty() {
+                continue;
+            }
+
+            coarse.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+            let mut peaks: Vec<u32> = Vec::new();
+            for (cand_y, _) in &coarse {
+                if peaks.iter().all(|&p| cand_y.abs_diff(p) >= 6) {
+                    peaks.push(*cand_y);
+                    if peaks.len() >= 6 {
+                        break;
                     }
                 }
+            }
+
+            for peak in peaks {
+                let start = peak.saturating_sub(3);
+                let end = (peak + 3).min(max_match_y);
+                for fy in start..=end {
+                    let Some((overlap, score)) = eval_ncc(fy, 1, 1) else {
+                        continue;
+                    };
+                    if score > best_score {
+                        best_score = score;
+                    }
+                    if score < self.min_confidence {
+                        continue;
+                    }
+                    let mae_opt = *mae_cache.entry(overlap).or_insert_with(|| {
+                        let canvas_start_y = canvas.height() - overlap;
+                        overlap_fg_mae(
+                            canvas,
+                            canvas_start_y,
+                            curr,
+                            0,
+                            overlap,
+                            x_start,
+                            match_w,
+                            self.max_overlap_mae,
+                        )
+                    });
+                    if let Some(mae) = mae_opt {
+                        if mae <= self.max_overlap_mae {
+                            let same_peak = best_overlap.is_some_and(|bo| overlap.abs_diff(bo) < 16);
+                            let better = if same_peak {
+                                mae + 0.05 < best_mae
+                                    || ((mae - best_mae).abs() <= 0.05 && score > best_overlap_ncc)
+                            } else {
+                                mae + 0.5 < best_mae
+                                    || ((mae - best_mae).abs() <= 0.5
+                                        && best_overlap.is_none_or(|bo| overlap > bo))
+                            };
+                            if better {
+                                best_mae = mae;
+                                best_overlap = Some(overlap);
+                                best_overlap_ncc = score;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fast exit once a clean high-confidence scroll overlap is confirmed.
+            if best_mae <= 1.5
+                && best_score >= 0.94
+                && best_overlap.is_some_and(|ov| ov >= curr_h / 4 && ov < curr_h.saturating_sub(4))
+            {
+                break;
             }
         }
 
@@ -793,9 +855,16 @@ impl ScrollStitcher {
             for fy in start..=end {
                 if let Some((canvas_start_y, score)) = eval(fy, 1) {
                     if score >= self.min_confidence {
-                        if let Some(mae) =
-                            overlap_fg_mae(canvas, canvas_start_y, curr, 0, curr_h, x_start, match_w)
-                        {
+                        if let Some(mae) = overlap_fg_mae(
+                            canvas,
+                            canvas_start_y,
+                            curr,
+                            0,
+                            curr_h,
+                            x_start,
+                            match_w,
+                            self.max_overlap_mae,
+                        ) {
                             if mae <= self.max_overlap_mae {
                                 return true;
                             }
@@ -808,6 +877,7 @@ impl ScrollStitcher {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn overlap_fg_mae(
     a: &RgbaImage,
     ay: u32,
@@ -816,6 +886,7 @@ fn overlap_fg_mae(
     rows: u32,
     x_start: u32,
     match_w: u32,
+    max_mae: f32,
 ) -> Option<f32> {
     let a_raw = a.as_raw();
     let b_raw = b.as_raw();
@@ -823,9 +894,13 @@ fn overlap_fg_mae(
     let b_stride = (b.width() as usize) * 4;
     let x0 = x_start as usize;
     let mw = match_w as usize;
+    let inlier_px_limit = (max_mae * 3.0).round() as u64;
     let mut sum = 0u64;
     let mut both_fg = 0u64;
     let mut either_fg = 0u64;
+    let mut inlier_fg = 0u64;
+    let mut inlier_sum = 0u64;
+
     for r in 0..rows as usize {
         let ao = (ay as usize + r) * a_stride;
         let bo = (by as usize + r) * b_stride;
@@ -839,17 +914,47 @@ fn overlap_fg_mae(
             }
             if afg && bfg {
                 both_fg += 1;
-                sum += (a_raw[ap] as i32 - b_raw[bp] as i32).unsigned_abs() as u64;
-                sum += (a_raw[ap + 1] as i32 - b_raw[bp + 1] as i32).unsigned_abs() as u64;
-                sum += (a_raw[ap + 2] as i32 - b_raw[bp + 2] as i32).unsigned_abs() as u64;
+                let px_err = (a_raw[ap] as i32 - b_raw[bp] as i32).unsigned_abs() as u64
+                    + (a_raw[ap + 1] as i32 - b_raw[bp + 1] as i32).unsigned_abs() as u64
+                    + (a_raw[ap + 2] as i32 - b_raw[bp + 2] as i32).unsigned_abs() as u64;
+                sum += px_err;
+                if px_err <= inlier_px_limit {
+                    inlier_fg += 1;
+                    inlier_sum += px_err;
+                }
             }
         }
     }
+
     let total = (rows as u64) * (match_w as u64);
     if both_fg == 0 || both_fg * 50 < total || both_fg * 100 < either_fg * 25 {
         return None;
     }
-    Some((sum as f32) / ((both_fg * 3) as f32))
+
+    let full_mae = (sum as f32) / ((both_fg * 3) as f32);
+    if full_mae <= max_mae {
+        return Some(full_mae);
+    }
+
+    // In masked foreground mode (fixed wallpaper stripped to alpha=0), tolerate a localized
+    // animated sticker/GIF, sticky date pill, or floating button when a large share of overlapping
+    // foreground pixels match tightly. Add an outlier-weighted floor so exact full matches always
+    // win and higher-inlier alignments outrank slightly shifted alignments.
+    let masked_mode = either_fg * 100 < total * 95;
+    if masked_mode && both_fg * 100 >= either_fg * 45 && inlier_fg > 0 {
+        let inlier_mae = (inlier_sum as f32) / ((inlier_fg * 3) as f32);
+        let strong_inliers =
+            inlier_fg * 100 >= both_fg * 55 && inlier_mae <= max_mae * 0.45;
+        let tight_animated_inliers = inlier_fg * 100 >= both_fg * 42
+            && inlier_fg * 25 >= total
+            && inlier_mae <= 3.5;
+        if strong_inliers || tight_animated_inliers {
+            let outlier_frac = 1.0 - (inlier_fg as f32) / (both_fg as f32);
+            return Some((inlier_mae + 0.8 + outlier_frac * 3.0).min(max_mae));
+        }
+    }
+
+    Some(full_mae)
 }
 
 fn estimate_static_background(
@@ -899,7 +1004,14 @@ fn estimate_static_background(
 
     let n_pixels = (w as usize) * (h as usize);
     let n_frames = sampled.len();
-    let min_agree = (n_frames * 7).div_ceil(10);
+    // Require 70% consensus on short captures (< 8 frames) so repeated bubble colors cannot
+    // imitate static wallpaper, and 58% strict-majority cluster consensus on long captures
+    // where busy chats occupy 35-40% of frames across a column.
+    let min_agree = if n_frames >= 8 {
+        (n_frames * 58).div_ceil(100)
+    } else {
+        (n_frames * 7).div_ceil(10)
+    };
     let mut median_rgba = vec![[0u8; 4]; n_pixels];
     let mut static_count = 0usize;
     let mut sum_luma = 0.0f64;
@@ -919,24 +1031,40 @@ fn estimate_static_background(
             g_buf[s] = raw[off + 1];
             b_buf[s] = raw[off + 2];
         }
-        let mid = n_frames / 2;
-        r_buf[..n_frames].select_nth_unstable(mid);
-        g_buf[..n_frames].select_nth_unstable(mid);
-        b_buf[..n_frames].select_nth_unstable(mid);
-        let mr = r_buf[mid];
-        let mg = g_buf[mid];
-        let mb = b_buf[mid];
 
-        let mut agree = 0usize;
-        for raw in &sampled {
-            if raw[off].abs_diff(mr) <= 12
-                && raw[off + 1].abs_diff(mg) <= 12
-                && raw[off + 2].abs_diff(mb) <= 12
-            {
-                agree += 1;
+        let mut agreed = false;
+        let mut mr = r_buf[0];
+        let mut mg = g_buf[0];
+        let mut mb = b_buf[0];
+
+        // Since min_agree > n_frames / 2, at most one disjoint cluster can reach strict majority.
+        for i in 0..n_frames {
+            let cr = r_buf[i];
+            let cg = g_buf[i];
+            let cb = b_buf[i];
+            let mut agree = 0usize;
+            let mut sr = 0u32;
+            let mut sg = 0u32;
+            let mut sb = 0u32;
+            for j in 0..n_frames {
+                if r_buf[j].abs_diff(cr) <= 12
+                    && g_buf[j].abs_diff(cg) <= 12
+                    && b_buf[j].abs_diff(cb) <= 12
+                {
+                    agree += 1;
+                    sr += r_buf[j] as u32;
+                    sg += g_buf[j] as u32;
+                    sb += b_buf[j] as u32;
+                }
+            }
+            if agree >= min_agree {
+                agreed = true;
+                mr = (sr / agree as u32) as u8;
+                mg = (sg / agree as u32) as u8;
+                mb = (sb / agree as u32) as u8;
+                break;
             }
         }
-        let agreed = agree >= min_agree;
         *med_slot = [mr, mg, mb, if agreed { 255 } else { 0 }];
 
         let col = p % (w as usize);
@@ -1800,5 +1928,85 @@ mod tests {
         minus.insert(1usize, -12i32);
         let looser = stitcher.stitch_with_overrides(&frames, &minus).expect("-12 nudge");
         assert_eq!(looser.image.height(), 492);
+    }
+
+    #[test]
+    fn stitches_busy_wallpaper_chat_with_sticky_date_pill_and_animated_sticker() {
+        let w = 520u32;
+        let vp_h = 460u32;
+        let wall = noise_wallpaper(w, vp_h, 1337);
+        let mut page = RgbaImage::from_pixel(w, 1660, Rgba([0, 0, 0, 0]));
+        // Realistic busy WhatsApp chat (~40% bubble occupancy across left & right columns)
+        let mut y = 24u32;
+        let mut idx = 0u32;
+        while y + 80 < 1640 {
+            let col = if idx.is_multiple_of(2) {
+                [28, 34, 32, 255]
+            } else {
+                [18, 76, 54, 255]
+            };
+            let bw = 180 + ((idx * 47) % 110);
+            let bx = if idx.is_multiple_of(2) { 24 } else { w - 24 - bw };
+            fill_rect(&mut page, bx, y, bx + bw, y + 54, col);
+            fill_rect(&mut page, bx + 14, y + 12, bx + bw - 18, y + 21, [235, 240, 230, 255]);
+            fill_rect(
+                &mut page,
+                bx + 14,
+                y + 30,
+                bx + (bw / 2).max(40) + ((idx * 19) % 36),
+                y + 39,
+                [195, 210, 198, 255],
+            );
+            y += 88 + (idx % 3) * 18;
+            idx += 1;
+        }
+
+        let offsets = [0u32, 120, 240, 360, 480, 600, 720, 840, 960, 1080, 1200];
+        let mut frames: Vec<RgbaImage> = offsets
+            .iter()
+            .enumerate()
+            .map(|(i, &off)| {
+                let mut f = compose_over_wallpaper(&wall, &page, off, vp_h);
+                // Floating sticky date pill pinned at y=12..38 that shifts/changes across frames
+                let pill_w = 88 + ((i as u32 % 3) * 26);
+                let px0 = (w - pill_w) / 2;
+                fill_rect(&mut f, px0, 12, px0 + pill_w, 38, [34, 42, 46, 255]);
+                fill_rect(&mut f, px0 + 16, 21, px0 + pill_w - 16, 29, [230, 236, 232, 255]);
+                // Floating scroll-to-bottom button at bottom-right
+                fill_rect(&mut f, w - 58, vp_h - 68, w - 18, vp_h - 28, [38, 44, 48, 255]);
+                fill_rect(&mut f, w - 46, vp_h - 54, w - 30, vp_h - 42, [230, 236, 232, 255]);
+                // Large animated sticker in page coordinates y=650..780 (changes pose every frame!)
+                let st_top = 650i32 - off as i32;
+                let st_bot = 780i32 - off as i32;
+                if st_bot > 0 && st_top < vp_h as i32 {
+                    let y0 = st_top.max(0) as u32;
+                    let y1 = st_bot.min(vp_h as i32) as u32;
+                    let anim_col = match i % 3 {
+                        0 => [250, 250, 250, 255],
+                        1 => [245, 200, 70, 255],
+                        _ => [90, 215, 245, 255],
+                    };
+                    fill_rect(&mut f, 40, y0, 180, y1, anim_col);
+                    if y1 > y0 + 30 {
+                        let eye_x = 64 + ((i as u32 % 4) * 14);
+                        fill_rect(&mut f, eye_x, y0 + 12, eye_x + 40, (y0 + 34).min(y1), [20, 20, 20, 255]);
+                    }
+                }
+                f
+            })
+            .collect();
+        // Last frame at bottom without floating scroll-to-bottom button
+        let last = frames.len() - 1;
+        let last_clean = compose_over_wallpaper(&wall, &page, offsets[last], vp_h);
+        frames[last] = last_clean;
+
+        let res = ScrollStitcher::default().stitch(&frames).expect("stitch");
+        assert!(res.gaps.is_empty(), "expected 0 gaps, got {:?}", res.gaps);
+        assert!(
+            (res.image.height() as i32 - 1660).abs() <= 6,
+            "expected ~1660px, got h={}, seams={:?}",
+            res.image.height(),
+            res.seam_ys
+        );
     }
 }
