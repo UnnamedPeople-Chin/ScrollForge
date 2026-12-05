@@ -4,6 +4,7 @@ import App from "../App";
 import { ToastStack } from "../components/Toast";
 import { TrayMenuView } from "../components/TrayMenuView";
 import { LAST_SEEN_VERSION_KEY } from "../lib/changelog";
+import * as tauriApi from "../lib/tauriApi";
 
 describe("ScrollForge Studio App", () => {
   beforeEach(() => {
@@ -65,8 +66,14 @@ describe("ScrollForge Studio App", () => {
     expect(screen.getAllByText("F9").length).toBeGreaterThanOrEqual(2);
 
     // Updates section controls
-    const startupUpdates = screen.getByRole("switch", { name: "Check for updates on startup" });
-    expect(startupUpdates).toHaveAttribute("aria-checked", "true");
+    const autoDownloadBtn = screen.getByRole("radio", { name: "Auto-download" });
+    const notifyOnlyBtn = screen.getByRole("radio", { name: "Notify only" });
+    const manualUpdateBtn = screen.getByRole("radio", { name: "Manual" });
+    expect(autoDownloadBtn).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(notifyOnlyBtn);
+    expect(notifyOnlyBtn).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(manualUpdateBtn);
+    expect(manualUpdateBtn).toHaveAttribute("aria-checked", "true");
     fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
     expect(
       await screen.findByText(/Automatic updates require the installed ScrollForge desktop app/i),
@@ -258,9 +265,52 @@ describe("ScrollForge Studio App", () => {
     expect(copyBtn).toBeInTheDocument();
     expect(folderBtn).toBeInTheDocument();
 
+    expect(document.querySelector(".toast-progress")).toBeInTheDocument();
+
     fireEvent.click(copyBtn);
     expect(onCopyPath).toHaveBeenCalledTimes(1);
     expect(onDismiss).toHaveBeenCalledWith("t1");
+  });
+
+  it("renders sticky ToastStack without auto-dismiss progress bar", () => {
+    render(
+      <ToastStack
+        toasts={[
+          {
+            id: "sticky-1",
+            kind: "success",
+            sticky: true,
+            message: "ScrollForge v0.5.7 ready to install",
+            actions: [{ label: "Restart now", primary: true, onClick: vi.fn() }],
+          },
+        ]}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Restart now" })).toHaveClass("pri");
+    expect(document.querySelector(".toast-progress")).not.toBeInTheDocument();
+  });
+
+  it("renders TrayMenuView update action row when a staged update is available", async () => {
+    const spy = vi.spyOn(tauriApi, "getTrayMenuState").mockResolvedValueOnce({
+      seq: 2,
+      direction: "up",
+      theme: "dark",
+      capture_hotkey: "F9",
+      capture_hotkey_alt: "Ctrl+Alt+S",
+      version: "0.5.7",
+      update_version: "0.5.8",
+      update_ready: true,
+    });
+    try {
+      render(<TrayMenuView />);
+      expect(
+        await screen.findByRole("menuitem", { name: /Restart to update v0\.5\.8/i }),
+      ).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("renders TrayMenuView with all actions, keyboard navigation, and theme toggle", async () => {
@@ -325,8 +375,10 @@ describe("ScrollForge Studio App", () => {
     fireEvent.click(screen.getByRole("button", { name: "What's New" }));
     const changelogDialog = await screen.findByRole("dialog", { name: "Changelog" });
     expect(changelogDialog).toBeInTheDocument();
+    expect(
+      screen.getByText("Smart Auto-Updater, Shortcuts Sheet & UI Motion Polish"),
+    ).toBeInTheDocument();
     expect(screen.getByText("Configurable Tray Left-Click Action")).toBeInTheDocument();
-    expect(screen.getByText("In-App Changelog & Release Notes")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
@@ -334,19 +386,35 @@ describe("ScrollForge Studio App", () => {
     });
   });
 
+  it("opens Keyboard Shortcuts dialog via ? key and footer button", async () => {
+    render(<App />);
+
+    fireEvent.keyDown(window, { key: "?" });
+    expect(await screen.findByRole("dialog", { name: "Keyboard Shortcuts" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Keyboard Shortcuts" })).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Keyboard shortcuts" }));
+    expect(await screen.findByRole("dialog", { name: "Keyboard Shortcuts" })).toBeInTheDocument();
+  });
+
   it("auto-opens What's New dialog once after an update and toggles earlier releases", async () => {
-    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.5");
+    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.6");
     render(<App />);
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(screen.getByText("Updated from v0.5.5")).toBeInTheDocument();
-    expect(screen.getByText("Configurable Tray Left-Click Action")).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.6");
+    expect(screen.getByText("Updated from v0.5.6")).toBeInTheDocument();
+    expect(
+      screen.getByText("Smart Auto-Updater, Shortcuts Sheet & UI Motion Polish"),
+    ).toBeInTheDocument();
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.7");
 
     const toggleBtn = screen.getByRole("button", { name: /Show earlier releases/i });
     fireEvent.click(toggleBtn);
-    expect(screen.getByText("In-App Changelog & Release Notes")).toBeInTheDocument();
+    expect(screen.getByText("Configurable Tray Left-Click Action")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Got it/i }));
     await waitFor(() => {
@@ -360,6 +428,6 @@ describe("ScrollForge Studio App", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.6");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.7");
   });
 });

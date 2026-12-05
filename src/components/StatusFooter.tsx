@@ -9,6 +9,7 @@ interface StatusFooterProps {
   onZoomOut: () => void;
   onFit: () => void;
   onActualSize: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 export function StatusFooter({
@@ -20,7 +21,9 @@ export function StatusFooter({
   onZoomOut,
   onFit,
   onActualSize,
+  onOpenShortcuts,
 }: StatusFooterProps) {
+  const isActualZoom = hasDoc && Math.round(zoom * 100) === 100;
   return (
     <footer className="studio-footer">
       <span className="truncate">{statusMessage}</span>
@@ -55,13 +58,27 @@ export function StatusFooter({
         <button
           type="button"
           disabled={!hasDoc}
+          className={isActualZoom ? "is-active" : ""}
           title="Reset zoom to 100%"
           onClick={onActualSize}
         >
           100%
         </button>
       </div>
-      <span className="mono truncate text-right">{telemetryText}</span>
+      <div className="footer-right">
+        <span className="mono truncate text-right">{telemetryText}</span>
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            className="footer-help-btn"
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            onClick={onOpenShortcuts}
+          >
+            ?
+          </button>
+        )}
+      </div>
     </footer>
   );
 }

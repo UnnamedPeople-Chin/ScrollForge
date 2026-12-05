@@ -224,6 +224,7 @@ pub fn run() {
             commands::remove_recent_capture,
             commands::clear_recent_captures,
             commands::get_tray_menu_state,
+            commands::set_tray_update_status,
             commands::close_tray_menu,
             commands::run_tray_action,
             commands::open_releases_page,

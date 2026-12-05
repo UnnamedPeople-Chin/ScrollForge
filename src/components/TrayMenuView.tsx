@@ -42,7 +42,9 @@ export function TrayMenuView() {
   );
   const [hotkey, setHotkey] = useState<string>("F9");
   const [hotkeyAlt, setHotkeyAlt] = useState<string>("Ctrl+Alt+S");
-  const [version, setVersion] = useState<string>("0.5.6");
+  const [version, setVersion] = useState<string>("0.5.7");
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [updateReady, setUpdateReady] = useState<boolean>(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const closingRef = useRef<boolean>(false);
   const visibleRef = useRef<boolean>(true);
@@ -77,7 +79,9 @@ export function TrayMenuView() {
       setTheme(nextTheme);
       setHotkey(st.capture_hotkey || "F9");
       setHotkeyAlt(st.capture_hotkey_alt || "");
-      setVersion(st.version || "0.5.6");
+      setVersion(st.version || "0.5.7");
+      setUpdateVersion(st.update_version ?? null);
+      setUpdateReady(Boolean(st.update_ready && st.update_version));
       applyOverlayTheme(nextTheme);
       setVisible(true);
     },
@@ -90,6 +94,7 @@ export function TrayMenuView() {
     let unlistenOpen: (() => void) | null = null;
     let unlistenClose: (() => void) | null = null;
     let unlistenSettings: (() => void) | null = null;
+    let unlistenUpdate: (() => void) | null = null;
 
     void getTrayMenuState()
       .then((st) => {
@@ -135,6 +140,20 @@ export function TrayMenuView() {
       })
       .catch(() => {});
 
+    void listenEvent<{ version: string | null; ready: boolean }>(
+      "tray-update-status",
+      (payload) => {
+        if (disposed) return;
+        setUpdateVersion(payload.version ?? null);
+        setUpdateReady(Boolean(payload.ready && payload.version));
+      },
+    )
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenUpdate = fn;
+      })
+      .catch(() => {});
+
     const onWindowBlur = () => {
       clearClosingTimer();
       closingRef.current = false;
@@ -161,6 +180,7 @@ export function TrayMenuView() {
       unlistenOpen?.();
       unlistenClose?.();
       unlistenSettings?.();
+      unlistenUpdate?.();
     };
   }, [applyOpenState, clearClosingTimer, markClosing]);
 
@@ -313,13 +333,30 @@ export function TrayMenuView() {
             </kbd>
           </button>
 
+          {updateVersion && (
+            <button
+              type="button"
+              role="menuitem"
+              className={`tray-item is-update ${updateReady ? "is-ready" : ""}`}
+              style={{ "--row-i": 4 } as CSSProperties}
+              onClick={() => handleAction("install_update")}
+            >
+              <Icon name="download" size={15} />
+              <span>
+                {updateReady
+                  ? `Restart to update v${updateVersion}`
+                  : `Update v${updateVersion} available`}
+              </span>
+            </button>
+          )}
+
           <div className="tray-sep" role="separator" />
 
           <button
             type="button"
             role="menuitem"
             className="tray-item is-danger"
-            style={{ "--row-i": 4 } as CSSProperties}
+            style={{ "--row-i": updateVersion ? 5 : 4 } as CSSProperties}
             onClick={() => handleAction("quit")}
           >
             <Icon name="close" size={15} />

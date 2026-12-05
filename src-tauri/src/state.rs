@@ -64,6 +64,8 @@ pub struct SessionState {
     pub tray_menu_opened_at: Option<Instant>,
     pub tray_menu_closed_at: Option<Instant>,
     pub tray_menu_direction: &'static str,
+    pub tray_update_version: Option<String>,
+    pub tray_update_ready: bool,
 }
 
 impl SessionState {
@@ -95,6 +97,8 @@ impl SessionState {
             tray_menu_opened_at: None,
             tray_menu_closed_at: None,
             tray_menu_direction: "up",
+            tray_update_version: None,
+            tray_update_ready: false,
         }
     }
 }

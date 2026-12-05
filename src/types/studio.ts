@@ -37,6 +37,7 @@ export type TrayAction =
   | "open_studio"
   | "open_settings"
   | "open_export_folder"
+  | "install_update"
   | "quit";
 
 export interface TrayMenuStatePayload {
@@ -46,6 +47,8 @@ export interface TrayMenuStatePayload {
   capture_hotkey: string;
   capture_hotkey_alt: string;
   version: string;
+  update_version?: string | null;
+  update_ready?: boolean;
 }
 
 export interface SeamGap {
@@ -128,6 +131,7 @@ export interface DocumentState {
 
 export type AutoScrollSpeed = "slow" | "normal" | "fast";
 export type TrayClickAction = "menu" | "capture" | "studio";
+export type AutoUpdateMode = "auto_download" | "notify" | "manual";
 
 export interface AppSettings {
   theme: ThemeMode;
@@ -139,6 +143,7 @@ export interface AppSettings {
   capture_hotkey: string;
   capture_hotkey_alt: string;
   check_updates_on_startup: boolean;
+  auto_update_mode: AutoUpdateMode;
 }
 
 export interface OcrExtractResult {
@@ -175,6 +180,7 @@ export type UpdateStatus =
   | "up-to-date"
   | "available"
   | "downloading"
+  | "ready"
   | "installing"
   | "error";
 

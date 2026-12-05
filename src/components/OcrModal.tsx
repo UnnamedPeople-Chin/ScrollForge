@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CopyMorphIcon, Icon } from "../lib/icons";
-import { useAnimatedMount } from "../lib/motion";
+import { useAnimatedMount, useModalFocusTrap } from "../lib/motion";
 import type { OcrExtractResult } from "../types/studio";
 
 export interface OcrModalState {
@@ -21,7 +21,10 @@ interface OcrModalProps {
 export function OcrModal({ state, onClose, onCopyText }: OcrModalProps) {
   const [textDraft, setTextDraft] = useState<string>("");
   const [copiedJustNow, setCopiedJustNow] = useState<boolean>(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const modalMount = useAnimatedMount(state.open, 150);
+
+  useModalFocusTrap(state.open, dialogRef);
 
   useEffect(() => {
     setTextDraft(state.result?.text ?? "");
@@ -61,6 +64,8 @@ export function OcrModal({ state, onClose, onCopyText }: OcrModalProps) {
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="settings-modal ocr-modal"
         data-state={modalMount.state}
         role="dialog"

@@ -133,6 +133,10 @@ fn default_tray_click_action() -> String {
     "menu".to_string()
 }
 
+fn default_auto_update_mode() -> String {
+    "auto_download".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppSettings {
     pub theme: String,
@@ -150,6 +154,8 @@ pub struct AppSettings {
     pub check_updates_on_startup: bool,
     #[serde(default = "default_tray_click_action")]
     pub tray_click_action: String,
+    #[serde(default)]
+    pub auto_update_mode: String,
 }
 
 impl Default for AppSettings {
@@ -164,6 +170,7 @@ impl Default for AppSettings {
             capture_hotkey_alt: default_capture_hotkey_alt(),
             check_updates_on_startup: true,
             tray_click_action: default_tray_click_action(),
+            auto_update_mode: default_auto_update_mode(),
         }
     }
 }
@@ -180,6 +187,20 @@ impl AppSettings {
         if !matches!(self.tray_click_action.as_str(), "menu" | "capture" | "studio") {
             self.tray_click_action = default_tray_click_action();
         }
+        if self.auto_update_mode.is_empty() {
+            self.auto_update_mode = if self.check_updates_on_startup {
+                default_auto_update_mode()
+            } else {
+                "manual".to_string()
+            };
+        }
+        if !matches!(
+            self.auto_update_mode.as_str(),
+            "auto_download" | "notify" | "manual"
+        ) {
+            self.auto_update_mode = default_auto_update_mode();
+        }
+        self.check_updates_on_startup = self.auto_update_mode != "manual";
         self.capture_hotkey = parse_hotkey_spec(&self.capture_hotkey)
             .map(|p| p.canonical)
             .unwrap_or_else(|_| default_capture_hotkey());
@@ -297,6 +318,7 @@ mod tests {
             capture_hotkey_alt: "F8".to_string(),
             check_updates_on_startup: false,
             tray_click_action: "studio".to_string(),
+            auto_update_mode: "manual".to_string(),
         };
         assert!(save_settings(&path, &input).is_ok());
         let loaded = load_settings(&path);
@@ -328,13 +350,24 @@ mod tests {
         assert_eq!(loaded.capture_hotkey_alt, "Ctrl+Alt+S");
         assert!(loaded.check_updates_on_startup);
         assert_eq!(loaded.tray_click_action, "menu");
+        assert_eq!(loaded.auto_update_mode, "auto_download");
         let _ = fs::remove_file(&path);
+
+        let legacy_off_path = temp_file("settings_legacy_off");
+        let legacy_off = r#"{"theme":"dark","default_export_dir":null,"stitch_min_confidence":0.8,"check_updates_on_startup":false}"#;
+        let _ = fs::write(&legacy_off_path, legacy_off);
+        let loaded_off = load_settings(&legacy_off_path);
+        assert_eq!(loaded_off.auto_update_mode, "manual");
+        assert!(!loaded_off.check_updates_on_startup);
+        let _ = fs::remove_file(&legacy_off_path);
 
         let bad_speed = AppSettings {
             auto_scroll_speed: "turbo".to_string(),
             capture_hotkey: "invalid_key".to_string(),
             capture_hotkey_alt: "F9".to_string(),
             tray_click_action: "unknown".to_string(),
+            auto_update_mode: "bogus".to_string(),
+            check_updates_on_startup: false,
             ..AppSettings::default()
         }
         .normalized();
@@ -342,6 +375,17 @@ mod tests {
         assert_eq!(bad_speed.capture_hotkey, "F9");
         assert_eq!(bad_speed.capture_hotkey_alt, "");
         assert_eq!(bad_speed.tray_click_action, "menu");
+        assert_eq!(bad_speed.auto_update_mode, "auto_download");
+        assert!(bad_speed.check_updates_on_startup);
+
+        let notify_mode = AppSettings {
+            auto_update_mode: "notify".to_string(),
+            check_updates_on_startup: false,
+            ..AppSettings::default()
+        }
+        .normalized();
+        assert_eq!(notify_mode.auto_update_mode, "notify");
+        assert!(notify_mode.check_updates_on_startup);
     }
 
     #[test]

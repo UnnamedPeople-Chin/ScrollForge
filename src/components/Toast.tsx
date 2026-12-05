@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CAN_ANIMATE } from "../lib/motion";
 
@@ -5,6 +6,7 @@ export interface ToastAction {
   label: string;
   onClick: () => void;
   dismissOnClick?: boolean;
+  primary?: boolean;
 }
 
 export interface ToastItem {
@@ -12,6 +14,7 @@ export interface ToastItem {
   kind: "success" | "warning" | "error";
   message: string;
   subtitle?: string;
+  sticky?: boolean;
   actionLabel?: string;
   onAction?: () => void;
   actions?: ToastAction[];
@@ -53,12 +56,14 @@ function ToastRow({ item, onDismiss }: ToastRowProps) {
     };
   }, []);
 
+  const autoDismissMs =
+    item.kind === "error" || item.sticky ? 0 : resolvedActions.length > 0 ? 5000 : 2600;
+
   useEffect(() => {
-    if (item.kind === "error" || hovered || closing) return;
-    const ms = resolvedActions.length > 0 ? 5000 : 2600;
-    const timer = window.setTimeout(requestDismiss, ms);
+    if (autoDismissMs <= 0 || hovered || closing) return;
+    const timer = window.setTimeout(requestDismiss, autoDismissMs);
     return () => window.clearTimeout(timer);
-  }, [closing, hovered, item.kind, requestDismiss, resolvedActions.length]);
+  }, [autoDismissMs, closing, hovered, requestDismiss]);
 
   const state = closing ? "closed" : "open";
 
@@ -102,7 +107,7 @@ function ToastRow({ item, onDismiss }: ToastRowProps) {
                 <button
                   key={act.label}
                   type="button"
-                  className="opt-btn sm"
+                  className={`opt-btn sm ${act.primary ? "pri" : ""}`}
                   onClick={() => {
                     act.onClick();
                     if (act.dismissOnClick !== false) {
@@ -125,6 +130,13 @@ function ToastRow({ item, onDismiss }: ToastRowProps) {
               <path d="M18 6 6 18M6 6l12 12" />
             </svg>
           </button>
+          {autoDismissMs > 0 && (
+            <span
+              className={`toast-progress ${hovered || closing ? "is-paused" : ""}`}
+              style={{ "--toast-ms": `${autoDismissMs}ms` } as CSSProperties}
+              aria-hidden="true"
+            />
+          )}
         </div>
       </div>
     </div>

@@ -4,7 +4,7 @@
   <p><strong>Windows scrolling screenshot capture, Rust auto-stitching, and non-destructive annotation studio.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-0.5.6-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.5.6" />
+    <img src="https://img.shields.io/badge/version-0.5.7-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.5.7" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square&labelColor=18181b" alt="Windows 10 and 11" />
     <img src="https://img.shields.io/badge/framework-Tauri%20v2-ffc131?style=flat-square&logo=tauri&logoColor=white&labelColor=18181b" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/backend-Rust%202021-ea580c?style=flat-square&logo=rust&logoColor=white&labelColor=18181b" alt="Rust" />
@@ -81,7 +81,7 @@ ScrollForge runs quietly in the Windows system tray as a native desktop app buil
 - **Annotation tools:** Includes `Select` (move and delete), `Pan`, non-destructive `Crop`, offline `Extract Text (OCR)`, cached mosaic `Blur`, `Highlight`, inline `Text` (`Shift+Enter` for multiline), freehand `Pen`, batch-undo `Eraser`, and `Shapes` (`Rectangle`, `Ellipse`, `Arrow`, `Line`).
 - **Windows Native OCR:** Extracts text offline via `Windows.Media.Ocr` from either the full composite (`Ctrl+Shift+T`) or a dragged selection marquee (`O`), handling tall captures in overlapping vertical tiles and auto-copying recognized text to your clipboard.
 - **History & viewport navigation:** Keeps up to 12 **Recent Captures** with thumbnails across the landing grid and header **Recent** menu, maintains 100 `Undo`/`Redo` steps, pointer capture during active strokes, preset zoom (`Fit`, `100%`, zoom in/out), OS file drag-and-drop, and clipboard paste (`Ctrl+V`).
-- **Settings, custom hotkeys & auto-updater:** Configures default export folder, auto-scroll speed, stitch sensitivity, Windows startup launch, rebindable global capture hotkeys, dark/light theme (`Ctrl+,`), signed in-app updates from GitHub Releases (`tauri-plugin-updater`), and an automatic **What's New** changelog dialog after updates with full offline release history.
+- **Settings, custom hotkeys & Smart Auto-Updater:** Configures default export folder, auto-scroll speed, stitch sensitivity, Windows startup launch, rebindable global capture hotkeys, dark/light theme (`Ctrl+,`), Keyboard Shortcuts sheet (`?` / `Ctrl+/`), periodic background update checks with silent download staging (`Auto-download` / `Notify only` / `Manual`), and an automatic **What's New** changelog dialog after updates with full offline release history.
 
 ### Export & Local Workflow
 - **Multi-format, AI-ready Copy & Pin to Screen:** Exports stitched composites to `PNG`, `JPG`, `WebP`, or `BMP`, copies directly to the Windows clipboard (`Ctrl+C`), quick-copies saved `PNG` or `Paginated A4 PDF` paths (`Ctrl+Shift+C`), copies lossless files via Windows `CF_HDROP`, auto-splits tall captures into overlapping `1600 px` HD PNG slices (paths or attachable files) for AI chats, or opens a floating always-on-top **Pin to Screen** reference window (`Ctrl+Shift+P`).
@@ -117,7 +117,7 @@ flowchart LR
 ScrollForge/
 ├── src/                        # React + TypeScript + Tailwind v4 studio UI
 │   ├── __tests__/              # Vitest + Testing Library unit and UI specs
-│   ├── components/             # HeaderBar, ToolDock, OptionsBar, CanvasStage, OverlayViews, SettingsModal, WhatsNewModal, OcrModal, SeamsPanel, EmptyState, Toast, StatusFooter
+│   ├── components/             # HeaderBar, ToolDock, OptionsBar, CanvasStage, OverlayViews, SettingsModal, ShortcutsModal, WhatsNewModal, OcrModal, SeamsPanel, EmptyState, Toast, StatusFooter
 │   ├── data/                   # Single-source-of-truth changelog.json release notes
 │   ├── lib/                    # Non-destructive documentModel, hotkey parser, changelog helpers, SVG icons, typed Tauri IPC wrapper
 │   ├── types/                  # Shared studio, stitcher, OCR, history, and annotation TypeScript definitions
@@ -166,8 +166,8 @@ npm run tauri build
 
 Built installers are output under:
 - `src-tauri/target/release/scrollforge.exe`
-- `src-tauri/target/release/bundle/nsis/ScrollForge_0.5.6_x64-setup.exe`
-- `src-tauri/target/release/bundle/msi/ScrollForge_0.5.6_x64_en-US.msi`
+- `src-tauri/target/release/bundle/nsis/ScrollForge_0.5.7_x64-setup.exe`
+- `src-tauri/target/release/bundle/msi/ScrollForge_0.5.7_x64_en-US.msi`
 
 ### Verification Commands
 

@@ -2,15 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { parseUpdateNotesLines, type ChangeKind } from "../lib/changelog";
 import { formatHotkeyFromEvent } from "../lib/hotkeys";
 import { Icon } from "../lib/icons";
-import { useAnimatedMount, useSlidingIndicator } from "../lib/motion";
+import {
+  useAnimatedMount,
+  useModalFocusTrap,
+  useSlidingIndicator,
+} from "../lib/motion";
 import { isTauriRuntime, pickExportDirDialog } from "../lib/tauriApi";
 import type {
   AppSettings,
   AutoScrollSpeed,
+  AutoUpdateMode,
   TrayClickAction,
   UpdateInfo,
   UpdateStatus,
 } from "../types/studio";
+import { formatRelativeTime } from "./EmptyState";
 
 interface SettingsModalProps {
   open: boolean;
@@ -21,6 +27,9 @@ interface SettingsModalProps {
   updateInfo: UpdateInfo | null;
   updateError: string | null;
   updateProgress: number | null;
+  lastUpdateCheckAt?: number | null;
+  hasUnsavedEdits?: boolean;
+  confirmRestartUpdate?: boolean;
   saving?: boolean;
   saveError?: string | null;
   initialSection?: "general" | "updates";
@@ -29,6 +38,8 @@ interface SettingsModalProps {
   onOpenFolder: (dir: string) => void;
   onCheckUpdates: () => void;
   onInstallUpdate: () => void;
+  onCancelRestartConfirm?: () => void;
+  onConfirmRestartUpdate?: () => void;
   onOpenReleases: () => void;
   onOpenChangelog: () => void;
 }
@@ -43,6 +54,12 @@ const TRAY_CLICK_OPTIONS: Array<{ value: TrayClickAction; label: string }> = [
   { value: "menu", label: "Open menu" },
   { value: "capture", label: "Capture" },
   { value: "studio", label: "Open Studio" },
+];
+
+const UPDATE_MODE_OPTIONS: Array<{ value: AutoUpdateMode; label: string }> = [
+  { value: "auto_download", label: "Auto-download" },
+  { value: "notify", label: "Notify only" },
+  { value: "manual", label: "Manual" },
 ];
 
 const UPDATE_NOTE_KIND_LABELS: Record<ChangeKind, string> = {
@@ -60,6 +77,9 @@ export function SettingsModal({
   updateInfo,
   updateError,
   updateProgress,
+  lastUpdateCheckAt = null,
+  hasUnsavedEdits = false,
+  confirmRestartUpdate = false,
   saving = false,
   saveError = null,
   initialSection = "general",
@@ -68,18 +88,29 @@ export function SettingsModal({
   onOpenFolder,
   onCheckUpdates,
   onInstallUpdate,
+  onCancelRestartConfirm,
+  onConfirmRestartUpdate,
   onOpenReleases,
   onOpenChangelog,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [recordingTarget, setRecordingTarget] = useState<"primary" | "secondary" | null>(null);
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const updatesRef = useRef<HTMLDivElement>(null);
   const speedSegRef = useRef<HTMLDivElement>(null);
   const traySegRef = useRef<HTMLDivElement>(null);
+  const updateModeSegRef = useRef<HTMLDivElement>(null);
   const modalMount = useAnimatedMount(open, 150);
   const speedPill = useSlidingIndicator(speedSegRef, draft.auto_scroll_speed, modalMount.mounted);
   const trayPill = useSlidingIndicator(traySegRef, draft.tray_click_action, modalMount.mounted);
+  const updateModePill = useSlidingIndicator(
+    updateModeSegRef,
+    draft.auto_update_mode,
+    modalMount.mounted,
+  );
+
+  useModalFocusTrap(open, dialogRef);
 
   useEffect(() => {
     if (open) {
@@ -173,6 +204,8 @@ export function SettingsModal({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="settings-modal"
         data-state={modalMount.state}
         role="dialog"
@@ -443,24 +476,46 @@ export function SettingsModal({
           <div className="setting-group" ref={updatesRef}>
             <div className="setting-row">
               <div>
-                <div className="setting-label">Check for updates on startup</div>
-                <div className="setting-desc">Check GitHub Releases quietly when Studio opens</div>
+                <div className="setting-label">Automatic updates</div>
+                <div className="setting-desc">
+                  Check and stage signed updates automatically
+                </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={draft.check_updates_on_startup}
-                aria-label="Check for updates on startup"
-                className={`switch-btn ${draft.check_updates_on_startup ? "on" : ""}`}
-                onClick={() =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    check_updates_on_startup: !prev.check_updates_on_startup,
-                  }))
-                }
+              <div
+                ref={updateModeSegRef}
+                className="shape-seg"
+                data-pill-ready={updateModePill.ready ? "true" : undefined}
+                role="radiogroup"
+                aria-label="Automatic updates"
               >
-                <span className="switch-knob" />
-              </button>
+                {updateModePill.ready && updateModePill.style && (
+                  <span
+                    className={`sliding-pill ${updateModePill.animated ? "is-animated" : ""}`}
+                    style={updateModePill.style}
+                    aria-hidden="true"
+                  />
+                )}
+                {UPDATE_MODE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    data-pill-key={opt.value}
+                    aria-checked={draft.auto_update_mode === opt.value}
+                    className={draft.auto_update_mode === opt.value ? "on" : ""}
+                    style={{ width: "auto", padding: "0 9px", whiteSpace: "nowrap" }}
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        auto_update_mode: opt.value,
+                        check_updates_on_startup: opt.value !== "manual",
+                      }))
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="update-box">
@@ -475,18 +530,27 @@ export function SettingsModal({
                     >
                       What's New
                     </button>
+                    {lastUpdateCheckAt !== null && (
+                      <span className="update-meta-checked">
+                        Last checked {formatRelativeTime(lastUpdateCheckAt)}
+                      </span>
+                    )}
                   </div>
                   <div className="setting-desc">
                     {updateStatus === "checking" && "Checking GitHub Releases..."}
                     {updateStatus === "up-to-date" && "You are running the latest version."}
                     {updateStatus === "available" &&
                       updateInfo &&
-                      `Update v${updateInfo.version} is ready to install.`}
+                      `Update v${updateInfo.version} is available to download.`}
                     {updateStatus === "downloading" &&
                       `Downloading update${updateProgress !== null ? `: ${updateProgress}%` : "..."}`}
+                    {updateStatus === "ready" &&
+                      updateInfo &&
+                      `Update v${updateInfo.version} downloaded and ready to install.`}
                     {updateStatus === "installing" && "Launching installer..."}
                     {updateStatus === "error" && (updateError || "Could not check for updates.")}
-                    {updateStatus === "idle" && "Install signed updates directly from GitHub Releases."}
+                    {updateStatus === "idle" &&
+                      "Install signed updates directly from GitHub Releases."}
                   </div>
                 </div>
                 <div className="flex flex-none items-center gap-1.5">
@@ -496,16 +560,21 @@ export function SettingsModal({
                     disabled={isUpdateBusy}
                     onClick={onCheckUpdates}
                   >
-                    {updateStatus === "checking" ? "Checking..." : "Check for updates"}
+                    {updateStatus === "checking" && (
+                      <span className="btn-spinner" aria-hidden="true" />
+                    )}
+                    <span>{updateStatus === "checking" ? "Checking..." : "Check for updates"}</span>
                   </button>
-                  {updateStatus === "available" && (
+                  {(updateStatus === "available" || updateStatus === "ready") && (
                     <button
                       type="button"
                       className="opt-btn sm pri"
                       onClick={onInstallUpdate}
                     >
                       <Icon name="download" size={13} />
-                      <span>Download &amp; install</span>
+                      <span>
+                        {updateStatus === "ready" ? "Restart & install" : "Download & install"}
+                      </span>
                     </button>
                   )}
                   {updateStatus === "error" && (
@@ -520,6 +589,30 @@ export function SettingsModal({
                 </div>
               </div>
 
+              {confirmRestartUpdate && hasUnsavedEdits && (
+                <div className="update-unsaved-guard" role="alert">
+                  <span>
+                    You have unsaved annotations on the canvas. Restarting now will discard them.
+                  </span>
+                  <div className="flex flex-none items-center gap-1.5">
+                    <button
+                      type="button"
+                      className="opt-btn sm"
+                      onClick={onCancelRestartConfirm}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="opt-btn sm pri"
+                      onClick={onConfirmRestartUpdate}
+                    >
+                      Restart anyway
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {updateStatus === "downloading" && (
                 <div className="update-progress" aria-label="Download progress">
                   <div
@@ -529,32 +622,36 @@ export function SettingsModal({
                 </div>
               )}
 
-              {updateStatus === "available" && updateInfo?.body && (() => {
-                const parsedLines = parseUpdateNotesLines(updateInfo.body);
-                if (parsedLines.length === 0) return null;
-                return (
-                  <div className="update-notes">
-                    <div className="update-notes-head">
-                      What's new in v{updateInfo.version}
+              {(updateStatus === "available" ||
+                updateStatus === "downloading" ||
+                updateStatus === "ready") &&
+                updateInfo?.body &&
+                (() => {
+                  const parsedLines = parseUpdateNotesLines(updateInfo.body);
+                  if (parsedLines.length === 0) return null;
+                  return (
+                    <div className="update-notes">
+                      <div className="update-notes-head">
+                        What's new in v{updateInfo.version}
+                      </div>
+                      <div className="update-notes-list">
+                        {parsedLines.map((entry, idx) => (
+                          <div
+                            key={`${idx}-${entry.text.slice(0, 24)}`}
+                            className="update-notes-row"
+                          >
+                            {entry.kind !== "note" && (
+                              <span className={`changelog-badge is-${entry.kind}`}>
+                                {UPDATE_NOTE_KIND_LABELS[entry.kind]}
+                              </span>
+                            )}
+                            <span className="update-notes-text">{entry.text}</span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                    <div className="update-notes-list">
-                      {parsedLines.map((entry, idx) => (
-                        <div
-                          key={`${idx}-${entry.text.slice(0, 24)}`}
-                          className="update-notes-row"
-                        >
-                          {entry.kind !== "note" && (
-                            <span className={`changelog-badge is-${entry.kind}`}>
-                              {UPDATE_NOTE_KIND_LABELS[entry.kind]}
-                            </span>
-                          )}
-                          <span className="update-notes-text">{entry.text}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })()}
+                  );
+                })()}
             </div>
           </div>
         </div>

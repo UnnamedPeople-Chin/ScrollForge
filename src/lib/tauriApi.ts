@@ -59,6 +59,7 @@ export async function getSettings(): Promise<AppSettings> {
       capture_hotkey: "F9",
       capture_hotkey_alt: "Ctrl+Alt+S",
       check_updates_on_startup: true,
+      auto_update_mode: "auto_download",
     };
   }
   return tauriInvoke<AppSettings>("get_settings");
@@ -382,13 +383,13 @@ export async function clearRecentCaptures(): Promise<void> {
 
 export async function getAppVersion(): Promise<string> {
   if (!isTauriRuntime()) {
-    return "0.5.6";
+    return "0.5.7";
   }
   try {
     const { getVersion } = await import("@tauri-apps/api/app");
     return await getVersion();
   } catch {
-    return "0.5.6";
+    return "0.5.7";
   }
 }
 
@@ -414,10 +415,20 @@ export async function getTrayMenuState(): Promise<TrayMenuStatePayload> {
       theme: saved === "light" ? "light" : "dark",
       capture_hotkey: "F9",
       capture_hotkey_alt: "Ctrl+Alt+S",
-      version: "0.5.6",
+      version: "0.5.7",
+      update_version: null,
+      update_ready: false,
     };
   }
   return tauriInvoke<TrayMenuStatePayload>("get_tray_menu_state");
+}
+
+export async function setTrayUpdateStatus(
+  version: string | null,
+  ready: boolean,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>("set_tray_update_status", { version, ready });
 }
 
 export async function closeTrayMenu(): Promise<void> {
@@ -441,6 +452,8 @@ export async function openReleasesPage(): Promise<void> {
 
 export interface UpdateCheckHandle {
   info: UpdateInfo;
+  download: (onProgress: (percent: number | null) => void) => Promise<void>;
+  install: () => Promise<void>;
   downloadAndInstall: (onProgress: (percent: number | null) => void) => Promise<void>;
   close: () => Promise<void>;
 }
@@ -453,35 +466,51 @@ export async function checkAppUpdate(): Promise<UpdateCheckHandle | null> {
   const update = await check({ timeout: 15000 });
   if (!update) return null;
 
+  const trackProgress = (
+    onProgress: (percent: number | null) => void,
+  ): ((ev: { event: string; data?: { contentLength?: number; chunkLength?: number } }) => void) => {
+    let downloaded = 0;
+    let total = 0;
+    return (ev) => {
+      if (ev.event === "Started") {
+        total = ev.data?.contentLength ?? 0;
+        onProgress(total > 0 ? 0 : null);
+      } else if (ev.event === "Progress") {
+        downloaded += ev.data?.chunkLength ?? 0;
+        onProgress(total > 0 ? Math.min(100, Math.round((downloaded * 100) / total)) : null);
+      } else if (ev.event === "Finished") {
+        onProgress(100);
+      }
+    };
+  };
+
+  const relaunchAfterInstall = async () => {
+    try {
+      const { relaunch } = await import("@tauri-apps/plugin-process");
+      await relaunch();
+    } catch {
+      // On Windows NSIS installs, the installer restarts/exits automatically.
+    }
+  };
+
   return {
     info: {
       version: update.version,
       body: update.body ?? null,
       date: update.date ?? null,
     },
+    download: async (onProgress) => {
+      await update.download(trackProgress(onProgress));
+    },
+    install: async () => {
+      await update.install({ restartAfterInstall: true });
+      await relaunchAfterInstall();
+    },
     downloadAndInstall: async (onProgress) => {
-      let downloaded = 0;
-      let total = 0;
-      await update.downloadAndInstall(
-        (ev) => {
-          if (ev.event === "Started") {
-            total = ev.data.contentLength ?? 0;
-            onProgress(total > 0 ? 0 : null);
-          } else if (ev.event === "Progress") {
-            downloaded += ev.data.chunkLength;
-            onProgress(total > 0 ? Math.min(100, Math.round((downloaded * 100) / total)) : null);
-          } else if (ev.event === "Finished") {
-            onProgress(100);
-          }
-        },
-        { restartAfterInstall: true },
-      );
-      try {
-        const { relaunch } = await import("@tauri-apps/plugin-process");
-        await relaunch();
-      } catch {
-        // On Windows NSIS installs, the installer restarts/exits automatically.
-      }
+      await update.downloadAndInstall(trackProgress(onProgress), {
+        restartAfterInstall: true,
+      });
+      await relaunchAfterInstall();
     },
     close: async () => {
       await update.close().catch(() => {});

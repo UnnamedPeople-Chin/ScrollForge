@@ -57,7 +57,11 @@ export function SeamsPanel({
             title="Reset manual nudges and dropped frames"
             onClick={onResetAll}
           >
-            <Icon name="reset" size={12} />
+            {busy ? (
+              <span className="btn-spinner" aria-hidden="true" />
+            ) : (
+              <Icon name="reset" size={12} />
+            )}
             <span>Reset</span>
           </button>
           <button

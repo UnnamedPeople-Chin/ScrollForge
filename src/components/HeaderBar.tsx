@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BrandMark, Icon } from "../lib/icons";
-import { useAnimatedMount } from "../lib/motion";
-import type { RecentCaptureEntry, ThemeMode } from "../types/studio";
+import { useAnimatedMount, useSlidingIndicator } from "../lib/motion";
+import type { RecentCaptureEntry, ThemeMode, UpdateStatus } from "../types/studio";
 
 interface HeaderBarProps {
   filename: string | null;
@@ -9,7 +9,10 @@ interface HeaderBarProps {
   capturing: boolean;
   captureHotkey: string;
   recentCaptures: RecentCaptureEntry[];
-  availableUpdateVersion: string | null;
+  updateStatus?: UpdateStatus;
+  updateVersion?: string | null;
+  updateProgress?: number | null;
+  hasUnsavedEdits?: boolean;
   onOpen: () => void;
   onOpenRecent: (entry: RecentCaptureEntry) => void;
   onClearRecent: () => void;
@@ -25,7 +28,10 @@ export function HeaderBar({
   capturing,
   captureHotkey,
   recentCaptures,
-  availableUpdateVersion,
+  updateStatus = "idle",
+  updateVersion = null,
+  updateProgress = null,
+  hasUnsavedEdits = false,
   onOpen,
   onOpenRecent,
   onClearRecent,
@@ -38,6 +44,8 @@ export function HeaderBar({
   const recentMount = useAnimatedMount(recentOpen, 140);
   const recentWrapRef = useRef<HTMLDivElement>(null);
   const recentTriggerRef = useRef<HTMLButtonElement>(null);
+  const themeSwitchRef = useRef<HTMLDivElement>(null);
+  const themePill = useSlidingIndicator(themeSwitchRef, theme, true);
 
   useEffect(() => {
     if (!recentOpen) return;
@@ -71,7 +79,14 @@ export function HeaderBar({
         <span>ScrollForge</span>
       </div>
       <span className="studio-filename mono" title={filename ?? "No capture"}>
-        {filename ?? "No capture"}
+        <span className="truncate">{filename ?? "No capture"}</span>
+        {filename && hasUnsavedEdits && (
+          <span
+            className="unsaved-dot"
+            aria-label="Unsaved annotations"
+            title="Unsaved annotations"
+          />
+        )}
       </span>
       <span className="flex-1" />
       <button
@@ -167,9 +182,23 @@ export function HeaderBar({
         <Icon name="paste" size={16} />
         <span>Paste</span>
       </button>
-      <div className="theme-switch" role="group" aria-label="Theme">
+      <div
+        ref={themeSwitchRef}
+        className="theme-switch"
+        data-pill-ready={themePill.ready ? "true" : undefined}
+        role="group"
+        aria-label="Theme"
+      >
+        {themePill.ready && themePill.style && (
+          <span
+            className={`sliding-pill ${themePill.animated ? "is-animated" : ""}`}
+            style={themePill.style}
+            aria-hidden="true"
+          />
+        )}
         <button
           type="button"
+          data-pill-key="dark"
           className={theme === "dark" ? "on" : ""}
           aria-label="Dark"
           aria-pressed={theme === "dark"}
@@ -180,6 +209,7 @@ export function HeaderBar({
         </button>
         <button
           type="button"
+          data-pill-key="light"
           className={theme === "light" ? "on" : ""}
           aria-label="Light"
           aria-pressed={theme === "light"}
@@ -190,26 +220,48 @@ export function HeaderBar({
         </button>
       </div>
 
-      {availableUpdateVersion && (
-        <button
-          type="button"
-          className="update-pill"
-          title={`Update v${availableUpdateVersion} available`}
-          onClick={() => onOpenSettings(true)}
-        >
-          <Icon name="download" size={14} />
-          <span>Update v{availableUpdateVersion}</span>
-        </button>
-      )}
+      {updateVersion &&
+        (updateStatus === "available" ||
+          updateStatus === "downloading" ||
+          updateStatus === "ready") && (
+          <button
+            type="button"
+            className={`update-pill ${updateStatus === "ready" ? "is-ready" : ""}`}
+            title={
+              updateStatus === "ready"
+                ? `ScrollForge v${updateVersion} ready to install`
+                : updateStatus === "downloading"
+                  ? `Downloading ScrollForge v${updateVersion}`
+                  : `Update v${updateVersion} available`
+            }
+            onClick={() => onOpenSettings(true)}
+          >
+            {updateStatus === "downloading" ? (
+              <span className="btn-spinner" aria-hidden="true" />
+            ) : (
+              <Icon name="download" size={14} />
+            )}
+            <span>
+              {updateStatus === "downloading"
+                ? `Updating v${updateVersion}${updateProgress !== null ? ` (${updateProgress}%)` : "..."}`
+                : updateStatus === "ready"
+                  ? `Restart v${updateVersion}`
+                  : `Update v${updateVersion}`}
+            </span>
+          </button>
+        )}
 
       <button
         type="button"
-        className="ghost-btn icon-only"
+        className="ghost-btn icon-only relative"
         aria-label="Settings"
         title="Settings (Ctrl+,)"
         onClick={() => onOpenSettings(false)}
       >
         <Icon name="settings" size={16} />
+        {(updateStatus === "available" || updateStatus === "ready") && (
+          <span className="settings-badge-dot" aria-hidden="true" />
+        )}
       </button>
       <i className="header-sep" aria-hidden="true" />
       <button

@@ -77,6 +77,7 @@ pub struct CaptureProgressPayload {
 
 pub const TRAY_MENU_LOGICAL_W: f64 = 292.0;
 pub const TRAY_MENU_LOGICAL_H: f64 = 276.0;
+pub const TRAY_MENU_UPDATE_EXTRA_H: f64 = 38.0;
 pub const TRAY_MENU_SHADOW_PAD: f64 = 12.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +88,8 @@ pub struct TrayMenuOpenPayload {
     pub capture_hotkey: String,
     pub capture_hotkey_alt: String,
     pub version: String,
+    pub update_version: Option<String>,
+    pub update_ready: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -483,10 +486,20 @@ pub fn toggle_tray_menu_at(
         }
     };
 
+    let (has_update, tray_update_version, tray_update_ready) = {
+        let state = app.state::<AppState>();
+        let guard = lock_state(&state);
+        (
+            guard.tray_update_version.is_some(),
+            guard.tray_update_version.clone(),
+            guard.tray_update_ready,
+        )
+    };
     let scale = get_scale_for_point(phys_x, phys_y);
     let work_area = get_monitor_work_rect_physical(phys_x, phys_y);
+    let logical_h = TRAY_MENU_LOGICAL_H + if has_update { TRAY_MENU_UPDATE_EXTRA_H } else { 0.0 };
     let win_w = (TRAY_MENU_LOGICAL_W * scale).round().max(220.0) as i32;
-    let win_h = (TRAY_MENU_LOGICAL_H * scale).round().max(200.0) as i32;
+    let win_h = (logical_h * scale).round().max(200.0) as i32;
     let shadow_pad = (TRAY_MENU_SHADOW_PAD * scale).round() as i32;
     let gap = (8.0 * scale).round() as i32;
 
@@ -518,6 +531,8 @@ pub fn toggle_tray_menu_at(
         capture_hotkey: settings.capture_hotkey,
         capture_hotkey_alt: settings.capture_hotkey_alt,
         version: app.package_info().version.to_string(),
+        update_version: tray_update_version,
+        update_ready: tray_update_ready,
     };
     let _ = app.emit_to("tray-menu", "tray-menu-open", payload);
 }
@@ -537,6 +552,7 @@ pub fn show_main_window(app: &AppHandle) {
         let _ = main_win.unminimize();
         let _ = main_win.show();
         let _ = main_win.set_focus();
+        let _ = app.emit_to("main", "studio-shown", ());
     }
 }
 
@@ -2071,12 +2087,14 @@ pub fn get_tray_menu_state(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<TrayMenuOpenPayload, String> {
-    let (seq, direction, settings) = {
+    let (seq, direction, settings, update_version, update_ready) = {
         let guard = lock_state(&state);
         (
             guard.tray_menu_seq,
             guard.tray_menu_direction,
             guard.settings.clone(),
+            guard.tray_update_version.clone(),
+            guard.tray_update_ready,
         )
     };
     Ok(TrayMenuOpenPayload {
@@ -2086,7 +2104,41 @@ pub fn get_tray_menu_state(
         capture_hotkey: settings.capture_hotkey,
         capture_hotkey_alt: settings.capture_hotkey_alt,
         version: app.package_info().version.to_string(),
+        update_version,
+        update_ready,
     })
+}
+
+#[tauri::command]
+pub fn set_tray_update_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    version: Option<String>,
+    ready: bool,
+) -> Result<(), String> {
+    let clean_ver = version.and_then(|v| {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    });
+    let effective_ready = ready && clean_ver.is_some();
+    {
+        let mut guard = lock_state(&state);
+        guard.tray_update_version = clean_ver.clone();
+        guard.tray_update_ready = effective_ready;
+    }
+    let _ = app.emit_to(
+        "tray-menu",
+        "tray-update-status",
+        serde_json::json!({
+            "version": clean_ver,
+            "ready": effective_ready,
+        }),
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -2123,6 +2175,12 @@ pub async fn run_tray_action(
             hide_tray_menu_animated(&app);
             let dir = resolve_default_export_dir_for_app(&app, &state)?;
             reveal_in_folder(dir.to_string_lossy().into_owned())
+        }
+        "install_update" => {
+            hide_tray_menu_animated(&app);
+            show_main_window(&app);
+            let _ = app.emit_to("main", "tray-trigger-update", ());
+            Ok(())
         }
         "quit" => {
             hide_tray_menu_immediate(&app);

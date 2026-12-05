@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CHANGELOG_RELEASES,
   getChangesSince,
@@ -7,7 +7,7 @@ import {
   type ChangelogRelease,
 } from "../lib/changelog";
 import { BrandMark, Icon } from "../lib/icons";
-import { useAnimatedMount } from "../lib/motion";
+import { useAnimatedMount, useModalFocusTrap } from "../lib/motion";
 
 interface WhatsNewModalProps {
   open: boolean;
@@ -67,7 +67,11 @@ export function WhatsNewModal({
   onOpenReleases,
 }: WhatsNewModalProps) {
   const [showEarlier, setShowEarlier] = useState<boolean>(mode === "history");
+  const dialogRef = useRef<HTMLDivElement>(null);
   const modalMount = useAnimatedMount(open, 150);
+  const earlierMount = useAnimatedMount(showEarlier, 220);
+
+  useModalFocusTrap(open, dialogRef);
 
   useEffect(() => {
     if (open) {
@@ -110,6 +114,8 @@ export function WhatsNewModal({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="settings-modal whats-new-modal"
         data-state={modalMount.state}
         role="dialog"
@@ -164,11 +170,15 @@ export function WhatsNewModal({
                 </span>
               </button>
 
-              {showEarlier && (
-                <div className="changelog-earlier-list">
-                  {earlierReleases.map((release) => (
-                    <ReleaseCard key={release.version} release={release} />
-                  ))}
+              {earlierMount.mounted && (
+                <div className="collapsible-wrap" data-state={earlierMount.state}>
+                  <div className="collapsible-inner">
+                    <div className="changelog-earlier-list">
+                      {earlierReleases.map((release) => (
+                        <ReleaseCard key={release.version} release={release} />
+                      ))}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

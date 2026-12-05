@@ -112,8 +112,14 @@ export function RegionSelectorView() {
           }}
         >
           <span
-            className="mono absolute left-0 -top-7 rounded-md px-2 py-0.5 text-[11px] font-semibold"
-            style={{ background: "#0B0B0B", color: "#C9F31D", border: "1px solid #C9F31D" }}
+            className="mono absolute rounded-md px-2 py-0.5 text-[11px] font-semibold"
+            style={{
+              left: rect.y < 32 ? 6 : 0,
+              top: rect.y < 32 ? 6 : -28,
+              background: "#0B0B0B",
+              color: "#C9F31D",
+              border: "1px solid #C9F31D",
+            }}
           >
             {rect.width} x {rect.height} px
           </span>
@@ -204,6 +210,7 @@ export function CaptureHudView() {
         onClick={() => void setAutoScroll(!status.auto_scroll).catch(() => {})}
       >
         <span className="hud-toggle-pill" />
+        {status.auto_scroll && <span className="hud-live-dot" aria-hidden="true" />}
         <span>Auto Scroll: {status.auto_scroll ? "ON" : "OFF"}</span>
       </button>
 

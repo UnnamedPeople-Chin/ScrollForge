@@ -1,5 +1,29 @@
 [
   {
+    "version": "0.5.7",
+    "date": "2026-12-06",
+    "title": "Smart Auto-Updater, Shortcuts Sheet & UI Motion Polish",
+    "summary": "Automatic background update checks and staged downloads, a quick keyboard shortcuts sheet, and refined motion and focus polish across Studio.",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Background auto-updater checks every 30 minutes and when Studio reopens, downloading signed updates quietly so installing is a 1-click Restart & install."
+      },
+      {
+        "kind": "new",
+        "text": "Added Automatic updates mode in Settings (Auto-download, Notify only, Manual), Last checked timestamp, tray popover update action, and unsaved-edits guard."
+      },
+      {
+        "kind": "new",
+        "text": "Added Keyboard Shortcuts cheat sheet modal (? or Ctrl+/) and Undo recovery when clearing recent capture history."
+      },
+      {
+        "kind": "improved",
+        "text": "Polished UI motion and accessibility: sliding theme toggle, smooth collapsible changelog, modal focus trapping, backdrop blur, slim dark/light scrollbars, toast progress bars, and top-edge-safe selection labels."
+      }
+    ]
+  },
+  {
     "version": "0.5.6",
     "date": "2026-12-06",
     "title": "Configurable Tray Left-Click Action",

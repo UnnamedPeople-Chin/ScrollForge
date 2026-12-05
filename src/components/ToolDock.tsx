@@ -502,7 +502,11 @@ export function ToolDock({
               onSave();
             }}
           >
-            <Icon name="save" size={16} />
+            {exporting ? (
+              <span className="btn-spinner" aria-hidden="true" />
+            ) : (
+              <Icon name="save" size={16} />
+            )}
             <span className="dock-action-label">Save</span>
           </button>
 
