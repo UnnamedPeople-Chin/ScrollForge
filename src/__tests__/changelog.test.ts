@@ -53,11 +53,11 @@ describe("changelog helpers", () => {
   });
 
   it("collects release notes for single-step and multi-version upgrades", () => {
-    const single = getChangesSince("0.5.7", "0.5.6");
-    expect(single.map((r) => r.version)).toEqual(["0.5.7"]);
+    const single = getChangesSince("0.5.8", "0.5.7");
+    expect(single.map((r) => r.version)).toEqual(["0.5.8"]);
 
-    const multi = getChangesSince("0.5.7", "0.5.4");
-    expect(multi.map((r) => r.version)).toEqual(["0.5.7", "0.5.6", "0.5.5"]);
+    const multi = getChangesSince("0.5.8", "0.5.5");
+    expect(multi.map((r) => r.version)).toEqual(["0.5.8", "0.5.7", "0.5.6"]);
 
     const fallback = getChangesSince("9.9.9", null);
     expect(fallback.map((r) => r.version)).toEqual([CHANGELOG_RELEASES[0].version]);
@@ -68,7 +68,7 @@ describe("changelog helpers", () => {
     expect(readPriorInstallMarker()).toBe(false);
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.7",
+        currentVersion: "0.5.8",
         hadPriorInstall: false,
       }),
     ).toEqual({
@@ -82,7 +82,7 @@ describe("changelog helpers", () => {
     expect(readPriorInstallMarker()).toBe(true);
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.7",
+        currentVersion: "0.5.8",
         hadPriorInstall: true,
       }),
     ).toEqual({
@@ -91,11 +91,25 @@ describe("changelog helpers", () => {
       shouldRecordSilently: false,
     });
 
-    // Upgrade from tracked previous version 0.5.6 -> 0.5.7.
-    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.6");
+    // Upgrade from tracked previous version 0.5.7 -> 0.5.8.
+    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.7");
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.7",
+        currentVersion: "0.5.8",
+        hadPriorInstall: true,
+      }),
+    ).toEqual({
+      shouldShow: true,
+      fromVersion: "0.5.7",
+      shouldRecordSilently: false,
+    });
+
+    // Explicit in-app update marker takes priority.
+    markPendingUpdateFrom("0.5.6");
+    expect(localStorage.getItem(JUST_UPDATED_FROM_KEY)).toBe("0.5.6");
+    expect(
+      detectPostUpdate({
+        currentVersion: "0.5.8",
         hadPriorInstall: true,
       }),
     ).toEqual({
@@ -104,26 +118,12 @@ describe("changelog helpers", () => {
       shouldRecordSilently: false,
     });
 
-    // Explicit in-app update marker takes priority.
-    markPendingUpdateFrom("0.5.5");
-    expect(localStorage.getItem(JUST_UPDATED_FROM_KEY)).toBe("0.5.5");
-    expect(
-      detectPostUpdate({
-        currentVersion: "0.5.7",
-        hadPriorInstall: true,
-      }),
-    ).toEqual({
-      shouldShow: true,
-      fromVersion: "0.5.5",
-      shouldRecordSilently: false,
-    });
-
     // After marking seen, subsequent launches stay quiet and clear pending flag.
-    markVersionSeen("0.5.7");
+    markVersionSeen("0.5.8");
     expect(localStorage.getItem(JUST_UPDATED_FROM_KEY)).toBeNull();
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.7",
+        currentVersion: "0.5.8",
         hadPriorInstall: true,
       }),
     ).toEqual({

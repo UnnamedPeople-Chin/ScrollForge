@@ -4,7 +4,7 @@
   <p><strong>Windows scrolling screenshot capture, Rust auto-stitching, and non-destructive annotation studio.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-0.5.7-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.5.7" />
+    <img src="https://img.shields.io/badge/version-0.5.8-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.5.8" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square&labelColor=18181b" alt="Windows 10 and 11" />
     <img src="https://img.shields.io/badge/framework-Tauri%20v2-ffc131?style=flat-square&logo=tauri&logoColor=white&labelColor=18181b" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/backend-Rust%202021-ea580c?style=flat-square&logo=rust&logoColor=white&labelColor=18181b" alt="Rust" />
@@ -166,8 +166,8 @@ npm run tauri build
 
 Built installers are output under:
 - `src-tauri/target/release/scrollforge.exe`
-- `src-tauri/target/release/bundle/nsis/ScrollForge_0.5.7_x64-setup.exe`
-- `src-tauri/target/release/bundle/msi/ScrollForge_0.5.7_x64_en-US.msi`
+- `src-tauri/target/release/bundle/nsis/ScrollForge_0.5.8_x64-setup.exe`
+- `src-tauri/target/release/bundle/msi/ScrollForge_0.5.8_x64_en-US.msi`
 
 ### Verification Commands
 

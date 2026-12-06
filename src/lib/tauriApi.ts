@@ -76,6 +76,89 @@ export async function updateSettings(settings: AppSettings): Promise<AppSettings
   return tauriInvoke<AppSettings>("update_settings", { settings });
 }
 
+function buildMockSelectorBackdrop(): SelectorBackdropPayload {
+  const width = 1920;
+  const height = 1080;
+  const canvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
+  let b64 = "";
+  if (canvas) {
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      const grad = ctx.createLinearGradient(0, 0, width, height);
+      grad.addColorStop(0, "#101610");
+      grad.addColorStop(1, "#090B08");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, width, height);
+
+      // Left background editor window
+      ctx.fillStyle = "#181C16";
+      ctx.fillRect(60, 70, 920, 890);
+      ctx.strokeStyle = "#313A28";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(60, 70, 920, 890);
+      ctx.fillStyle = "#22291D";
+      ctx.fillRect(60, 70, 920, 42);
+      ctx.fillStyle = "#B9C79E";
+      ctx.fillRect(100, 148, 360, 18);
+      ctx.fillStyle = "#2A3323";
+      ctx.fillRect(100, 186, 820, 140);
+      ctx.fillRect(100, 346, 820, 220);
+
+      // Front focused app window
+      ctx.fillStyle = "#141812";
+      ctx.fillRect(740, 150, 1080, 790);
+      ctx.strokeStyle = "#4A5934";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(740, 150, 1080, 790);
+      ctx.fillStyle = "#1E2519";
+      ctx.fillRect(740, 150, 1080, 44);
+      ctx.fillStyle = "#C9F31D";
+      ctx.fillRect(772, 166, 12, 12);
+      ctx.fillStyle = "#F6FFD9";
+      ctx.fillRect(780, 228, 420, 22);
+      ctx.fillStyle = "#252E1E";
+      ctx.fillRect(780, 276, 980, 180);
+      ctx.fillRect(780, 476, 980, 240);
+
+      // Simulated Windows taskbar
+      ctx.fillStyle = "#0F120D";
+      ctx.fillRect(0, 1032, width, 48);
+      ctx.fillStyle = "#2A3222";
+      ctx.fillRect(820, 1044, 280, 24);
+      const dataUrl = canvas.toDataURL("image/png");
+      b64 = dataUrl.replace(/^data:image\/png;base64,/, "");
+    }
+  }
+  return {
+    image_base64: b64,
+    bounds: { x: 0, y: 0, width, height },
+    windows: [
+      {
+        hwnd: 2001,
+        title: "ScrollForge Docs - Visual Studio Code",
+        rect: { x: 740, y: 150, width: 1080, height: 790 },
+      },
+      {
+        hwnd: 2002,
+        title: "GitHub - UnnamedPeople-Chin/ScrollForge",
+        rect: { x: 60, y: 70, width: 920, height: 890 },
+      },
+    ],
+    monitors: [
+      {
+        index: 1,
+        name: "Display 1",
+        is_primary: true,
+        rect: { x: 0, y: 0, width, height },
+        scale_factor: 1,
+      },
+    ],
+    last_region: { x: 320, y: 180, width: 880, height: 560 },
+  };
+}
+
 export async function beginRegionSelection(): Promise<void> {
   if (!isTauriRuntime()) {
     throw new Error("Screen capture requires the ScrollForge desktop window.");
@@ -83,7 +166,15 @@ export async function beginRegionSelection(): Promise<void> {
   await tauriInvoke<void>("begin_region_selection");
 }
 
+export async function delayRegionSelection(delaySecs: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>("delay_region_selection", { delaySecs });
+}
+
 export async function getSelectorBackdrop(): Promise<SelectorBackdropPayload> {
+  if (!isTauriRuntime()) {
+    return buildMockSelectorBackdrop();
+  }
   return tauriInvoke<SelectorBackdropPayload>("get_selector_backdrop");
 }
 
@@ -93,7 +184,17 @@ export async function cancelCapture(): Promise<void> {
 }
 
 export async function startScrollCapture(selection: SelectionPayload): Promise<void> {
+  if (!isTauriRuntime()) return;
   await tauriInvoke<void>("start_scroll_capture", { selection });
+}
+
+export async function instantCaptureRegion(
+  selection: SelectionPayload,
+): Promise<CaptureCompletedPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("Instant screen capture requires the ScrollForge desktop window.");
+  }
+  return tauriInvoke<CaptureCompletedPayload>("instant_capture_region", { selection });
 }
 
 export async function takeLatestCapture(): Promise<CaptureCompletedPayload | null> {
@@ -383,13 +484,13 @@ export async function clearRecentCaptures(): Promise<void> {
 
 export async function getAppVersion(): Promise<string> {
   if (!isTauriRuntime()) {
-    return "0.5.7";
+    return "0.5.8";
   }
   try {
     const { getVersion } = await import("@tauri-apps/api/app");
     return await getVersion();
   } catch {
-    return "0.5.7";
+    return "0.5.8";
   }
 }
 
@@ -415,7 +516,7 @@ export async function getTrayMenuState(): Promise<TrayMenuStatePayload> {
       theme: saved === "light" ? "light" : "dark",
       capture_hotkey: "F9",
       capture_hotkey_alt: "Ctrl+Alt+S",
-      version: "0.5.7",
+      version: "0.5.8",
       update_version: null,
       update_ready: false,
     };

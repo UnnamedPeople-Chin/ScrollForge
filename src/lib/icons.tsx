@@ -40,6 +40,9 @@ export type IconName =
   | "path"
   | "slices"
   | "studio"
+  | "monitor"
+  | "scroll"
+  | "timer"
   | "Rectangle"
   | "Ellipse"
   | "Arrow"
@@ -85,6 +88,9 @@ const PATHS: Record<IconName, string> = {
   path: "M4 17l6-5-6-5M12 19h8",
   slices: "M4 4h16v4H4zM4 10h16v4H4zM4 16h16v4H4z",
   studio: "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5zM3 9h18",
+  monitor: "M3 4h18v12H3zM8 20h8M12 16v4",
+  scroll: "M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4",
+  timer: "M12 8v5l3 2M12 22a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM9 2h6",
   Rectangle: "M4 6h16v12H4z",
   Ellipse: "M12 5c4.7 0 8 3 8 7s-3.3 7-8 7-8-3-8-7 3.3-7 8-7z",
   Arrow: "M5 19L19 5M9 5h10v10",

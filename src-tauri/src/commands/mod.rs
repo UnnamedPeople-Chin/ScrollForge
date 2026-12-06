@@ -14,11 +14,13 @@ use tauri::{
 };
 
 use crate::capture::{
-    disable_dwm_transitions, dwm_flush, frame_diff_mae, get_all_monitor_work_rects_physical,
-    get_foreground_hwnd, get_hwnd_display_affinity, get_key_state_flags,
-    get_monitor_work_rect_physical, get_scale_for_point, get_virtual_screen_bounds,
-    grab_physical_rgba, is_key_pressed, send_mouse_wheel_at, set_hwnd_capture_excluded,
-    CaptureRegion, LogicalRect, VirtualBounds,
+    apply_fullscreen_overlay_bounds, clip_rect_to_bounds, disable_dwm_transitions, dwm_flush,
+    enumerate_capturable_windows, focus_window_hwnd, frame_diff_mae,
+    get_all_monitor_work_rects_physical, get_all_monitors_physical, get_foreground_hwnd,
+    get_hwnd_display_affinity, get_key_state_flags, get_monitor_work_rect_physical,
+    get_scale_for_point, get_virtual_screen_bounds, grab_physical_rgba, is_key_pressed,
+    send_mouse_wheel_at, set_hwnd_capture_excluded, strip_dwm_border_and_rounding,
+    CaptureMonitorInfo, CaptureRegion, CaptureWindowInfo, LogicalRect, VirtualBounds,
 };
 use crate::exporter::{
     copy_files_to_clipboard, copy_png_to_clipboard, copy_text_to_clipboard as clipboard_set_text,
@@ -49,12 +51,80 @@ pub struct SelectionPayload {
     pub logical_y: i32,
     pub logical_w: i32,
     pub logical_h: i32,
+    #[serde(default)]
+    pub phys_rect: Option<LogicalRect>,
+    #[serde(default)]
+    pub target_hwnd: Option<isize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SelectorBackdropPayload {
     pub image_base64: String,
     pub bounds: VirtualBounds,
+    pub windows: Vec<CaptureWindowInfo>,
+    pub monitors: Vec<CaptureMonitorInfo>,
+    pub last_region: Option<LogicalRect>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CountdownTickPayload {
+    pub remaining: u8,
+}
+
+pub fn resolve_selection_physical_rect(
+    selection: SelectionPayload,
+    bounds: VirtualBounds,
+) -> Result<LogicalRect, String> {
+    let candidate = if let Some(phys) = selection.phys_rect {
+        phys
+    } else {
+        if selection.logical_w < 24
+            || selection.logical_h < 24
+            || selection.rel_w <= 0.0
+            || selection.rel_h <= 0.0
+        {
+            return Err("Capture region must be at least 24x24 pixels".to_string());
+        }
+        LogicalRect {
+            x: bounds.x + (selection.rel_x * bounds.width as f64).round() as i32,
+            y: bounds.y + (selection.rel_y * bounds.height as f64).round() as i32,
+            width: (selection.rel_w * bounds.width as f64).round() as i32,
+            height: (selection.rel_h * bounds.height as f64).round() as i32,
+        }
+    };
+
+    let clipped = clip_rect_to_bounds(candidate, bounds)
+        .ok_or_else(|| "Capture region is outside display bounds".to_string())?;
+    if clipped.width < 16 || clipped.height < 16 {
+        return Err("Capture region must be at least 16x16 physical pixels".to_string());
+    }
+    Ok(clipped)
+}
+
+pub fn crop_backdrop_rgba(
+    backdrop: &RgbaImage,
+    bounds: VirtualBounds,
+    phys_rect: LogicalRect,
+) -> Result<RgbaImage, String> {
+    let rel_x = phys_rect.x - bounds.x;
+    let rel_y = phys_rect.y - bounds.y;
+    if rel_x < 0
+        || rel_y < 0
+        || phys_rect.width <= 0
+        || phys_rect.height <= 0
+        || (rel_x + phys_rect.width) as u32 > backdrop.width()
+        || (rel_y + phys_rect.height) as u32 > backdrop.height()
+    {
+        return Err("Capture region exceeds backdrop dimensions".to_string());
+    }
+    Ok(image::imageops::crop_imm(
+        backdrop,
+        rel_x as u32,
+        rel_y as u32,
+        phys_rect.width as u32,
+        phys_rect.height as u32,
+    )
+    .to_image())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -538,7 +608,12 @@ pub fn toggle_tray_menu_at(
 }
 
 pub fn close_overlay_windows(app: &AppHandle) {
-    for label in ["region-selector", "capture-hud", "region-border"] {
+    for label in [
+        "region-selector",
+        "capture-hud",
+        "region-border",
+        "capture-countdown",
+    ] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.hide();
             let _ = win.close();
@@ -755,7 +830,16 @@ pub fn update_settings(
     Ok(clean)
 }
 
-pub async fn trigger_region_selection(app: AppHandle) -> Result<(), String> {
+pub fn trigger_region_selection<'a>(
+    app: AppHandle,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+    Box::pin(trigger_region_selection_inner(app, None))
+}
+
+async fn trigger_region_selection_inner(
+    app: AppHandle,
+    preserve_main_was_visible: Option<bool>,
+) -> Result<(), String> {
     hide_tray_menu_immediate(&app);
     if let Some(sel) = app.get_webview_window("region-selector") {
         let _ = sel.set_focus();
@@ -775,17 +859,31 @@ pub async fn trigger_region_selection(app: AppHandle) -> Result<(), String> {
         guard.phase = CapturePhase::Selecting;
     }
 
-    let mut main_was_visible = false;
-    if let Some(main_win) = app.get_webview_window("main") {
+    let main_was_visible = if let Some(prev) = preserve_main_was_visible {
+        if let Some(main_win) = app.get_webview_window("main") {
+            if main_win.is_visible().unwrap_or(false) {
+                let _ = exclude_overlay_window(&main_win, true);
+                let _ = main_win.hide();
+                dwm_flush();
+                tokio_sleep_ms(110).await;
+                dwm_flush();
+            }
+        }
+        prev
+    } else if let Some(main_win) = app.get_webview_window("main") {
         if main_win.is_visible().unwrap_or(false) {
-            main_was_visible = true;
             let _ = exclude_overlay_window(&main_win, true);
             let _ = main_win.hide();
             dwm_flush();
             tokio_sleep_ms(130).await;
             dwm_flush();
+            true
+        } else {
+            false
         }
-    }
+    } else {
+        false
+    };
 
     {
         let state = app.state::<AppState>();
@@ -794,15 +892,17 @@ pub async fn trigger_region_selection(app: AppHandle) -> Result<(), String> {
     }
 
     let bounds = get_virtual_screen_bounds();
+    let windows = enumerate_capturable_windows(bounds);
+    let monitors = get_all_monitors_physical();
     let backdrop_result = grab_physical_rgba(bounds.x, bounds.y, bounds.width, bounds.height)
-        .and_then(|backdrop| encode_rgba_as_png(&backdrop));
+        .and_then(|rgba| encode_rgba_as_png(&rgba).map(|png| (rgba, png)));
 
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = exclude_overlay_window(&main_win, false);
     }
 
-    let png_bytes = match backdrop_result {
-        Ok(bytes) => bytes,
+    let (backdrop_img, png_bytes) = match backdrop_result {
+        Ok(pair) => pair,
         Err(err) => {
             {
                 let state = app.state::<AppState>();
@@ -822,10 +922,14 @@ pub async fn trigger_region_selection(app: AppHandle) -> Result<(), String> {
     {
         let state = app.state::<AppState>();
         let mut guard = lock_state(&state);
+        guard.backdrop_rgba = Some(backdrop_img);
         guard.backdrop_png_b64 = Some(b64);
         guard.backdrop_bounds = Some(bounds);
+        guard.selector_windows = windows;
+        guard.selector_monitors = monitors;
         guard.capture_running.store(false, Ordering::SeqCst);
         guard.auto_scroll.store(false, Ordering::SeqCst);
+        guard.delay_cancel.store(false, Ordering::SeqCst);
     }
 
     let selector_res = WebviewWindowBuilder::new(
@@ -835,6 +939,7 @@ pub async fn trigger_region_selection(app: AppHandle) -> Result<(), String> {
     )
     .title("ScrollForge Region Selector")
     .decorations(false)
+    .shadow(false)
     .always_on_top(true)
     .skip_taskbar(true)
     .resizable(false)
@@ -851,12 +956,19 @@ pub async fn trigger_region_selection(app: AppHandle) -> Result<(), String> {
         }
     };
 
+    #[cfg(windows)]
+    let sel_hwnd = selector.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let sel_hwnd = 0isize;
+
+    apply_fullscreen_overlay_bounds(sel_hwnd, bounds);
     let _ = selector.set_position(PhysicalPosition::new(bounds.x, bounds.y));
     let _ = selector.set_size(PhysicalSize::new(
         bounds.width.max(320) as u32,
         bounds.height.max(240) as u32,
     ));
     let _ = selector.show();
+    apply_fullscreen_overlay_bounds(sel_hwnd, bounds);
     let _ = selector.set_focus();
     Ok(())
 }
@@ -864,6 +976,132 @@ pub async fn trigger_region_selection(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn begin_region_selection(app: AppHandle) -> Result<(), String> {
     trigger_region_selection(app).await
+}
+
+#[tauri::command]
+pub async fn delay_region_selection(app: AppHandle, delay_secs: u8) -> Result<(), String> {
+    let secs = delay_secs.clamp(1, 10);
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let saved_main_was_visible = {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        let prev_main = guard.main_was_visible;
+        guard.phase = CapturePhase::Selecting;
+        guard.backdrop_png_b64 = None;
+        guard.backdrop_rgba = None;
+        guard.selector_windows.clear();
+        guard.selector_monitors.clear();
+        guard.delay_cancel = Arc::clone(&cancel_flag);
+        prev_main
+    };
+
+    if let Some(sel) = app.get_webview_window("region-selector") {
+        let _ = sel.hide();
+        let _ = sel.close();
+    }
+    if let Some(prev_cd) = app.get_webview_window("capture-countdown") {
+        let _ = prev_cd.hide();
+        let _ = prev_cd.close();
+    }
+    dwm_flush();
+
+    let monitors = get_all_monitors_physical();
+    let anchor_mon = monitors.iter().find(|m| m.is_primary).or_else(|| monitors.first());
+    let (ax, ay, mon_scale) = anchor_mon
+        .map(|m| (m.rect.x + m.rect.width / 2, m.rect.y + m.rect.height / 2, m.scale_factor))
+        .unwrap_or_else(|| (0, 0, get_scale_for_point(0, 0)));
+    let scale = if mon_scale > 0.0 {
+        mon_scale
+    } else {
+        get_scale_for_point(ax, ay)
+    };
+    let work = get_monitor_work_rect_physical(ax, ay);
+    let pill_w_phys = (240.0 * scale).round().max(180.0) as i32;
+    let pill_h_phys = (44.0 * scale).round().max(36.0) as i32;
+    let pill_x = work.x + (work.width - pill_w_phys) / 2;
+    let pill_y = work.y + (16.0 * scale).round() as i32;
+
+    if let Ok(countdown_win) = WebviewWindowBuilder::new(
+        &app,
+        "capture-countdown",
+        WebviewUrl::App(format!("index.html#/capture-countdown?secs={secs}").into()),
+    )
+    .title("ScrollForge Countdown")
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focused(false)
+    .content_protected(true)
+    .visible(false)
+    .build()
+    {
+        #[cfg(windows)]
+        if let Ok(hwnd) = countdown_win.hwnd() {
+            strip_dwm_border_and_rounding(hwnd.0 as isize);
+        }
+        let _ = countdown_win.set_position(PhysicalPosition::new(pill_x, pill_y));
+        let _ = countdown_win.set_size(PhysicalSize::new(pill_w_phys as u32, pill_h_phys as u32));
+        let _ = exclude_overlay_window(&countdown_win, true);
+        let _ = countdown_win.show();
+    }
+
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = get_key_state_flags(0x1B);
+        let mut prev_esc_down = false;
+
+        for remaining in (1..=secs).rev() {
+            let _ = handle.emit_to(
+                "capture-countdown",
+                "capture-countdown-tick",
+                CountdownTickPayload { remaining },
+            );
+            for _ in 0..10 {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    if let Some(cd) = handle.get_webview_window("capture-countdown") {
+                        let _ = cd.hide();
+                        let _ = cd.close();
+                    }
+                    return;
+                }
+                let (esc_down, esc_tapped) = get_key_state_flags(0x1B);
+                let esc_edge = (!prev_esc_down && esc_down) || esc_tapped;
+                prev_esc_down = esc_down;
+                if esc_edge {
+                    let _ = perform_cancel_capture(handle.clone()).await;
+                    return;
+                }
+                tokio_sleep_ms(100).await;
+            }
+        }
+
+        if let Some(cd) = handle.get_webview_window("capture-countdown") {
+            let _ = cd.hide();
+            let _ = cd.close();
+        }
+        dwm_flush();
+        tokio_sleep_ms(60).await;
+
+        if cancel_flag.load(Ordering::SeqCst) {
+            return;
+        }
+        {
+            let state = handle.state::<AppState>();
+            let mut guard = lock_state(&state);
+            if !Arc::ptr_eq(&guard.delay_cancel, &cancel_flag)
+                || guard.phase != CapturePhase::Selecting
+            {
+                return;
+            }
+            guard.phase = CapturePhase::Idle;
+        }
+        let _ = trigger_region_selection_inner(handle, Some(saved_main_was_visible)).await;
+    });
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -879,6 +1117,9 @@ pub fn get_selector_backdrop(state: State<'_, AppState>) -> Result<SelectorBackd
     Ok(SelectorBackdropPayload {
         image_base64: b64,
         bounds,
+        windows: guard.selector_windows.clone(),
+        monitors: guard.selector_monitors.clone(),
+        last_region: guard.last_capture_region,
     })
 }
 
@@ -893,7 +1134,11 @@ pub async fn perform_cancel_capture(app: AppHandle) -> Result<(), String> {
         guard.phase = CapturePhase::Idle;
         guard.capture_running.store(false, Ordering::SeqCst);
         guard.auto_scroll.store(false, Ordering::SeqCst);
+        guard.delay_cancel.store(true, Ordering::SeqCst);
         guard.backdrop_png_b64 = None;
+        guard.backdrop_rgba = None;
+        guard.selector_windows.clear();
+        guard.selector_monitors.clear();
         guard.active_region = None;
         guard.hud_rect = None;
         guard.hud_excluded = false;
@@ -953,6 +1198,7 @@ async fn setup_scroll_capture_inner(
     .title("ScrollForge Capture Border")
     .decorations(false)
     .transparent(true)
+    .shadow(false)
     .always_on_top(true)
     .skip_taskbar(true)
     .resizable(false)
@@ -961,6 +1207,11 @@ async fn setup_scroll_capture_inner(
     .visible(false)
     .build()
     .map_err(|e| format!("Failed to open region border overlay: {e}"))?;
+
+    #[cfg(windows)]
+    if let Ok(hwnd) = border_win.hwnd() {
+        strip_dwm_border_and_rounding(hwnd.0 as isize);
+    }
 
     let _ = border_win.set_position(PhysicalPosition::new(
         phys_rect.x - border_pad_phys,
@@ -1004,6 +1255,7 @@ async fn setup_scroll_capture_inner(
     .title("ScrollForge Capture HUD")
     .decorations(false)
     .transparent(true)
+    .shadow(false)
     .always_on_top(true)
     .skip_taskbar(true)
     .resizable(false)
@@ -1012,6 +1264,11 @@ async fn setup_scroll_capture_inner(
     .visible(false)
     .build()
     .map_err(|e| format!("Failed to open capture HUD: {e}"))?;
+
+    #[cfg(windows)]
+    if let Ok(hwnd) = hud_win.hwnd() {
+        strip_dwm_border_and_rounding(hwnd.0 as isize);
+    }
 
     let _ = hud_win.set_position(PhysicalPosition::new(hud_x, hud_y));
     let _ = hud_win.set_size(PhysicalSize::new(
@@ -1271,39 +1528,36 @@ pub async fn start_scroll_capture(
     app: AppHandle,
     selection: SelectionPayload,
 ) -> Result<(), String> {
-    if selection.logical_w < 24
-        || selection.logical_h < 24
-        || selection.rel_w <= 0.0
-        || selection.rel_h <= 0.0
-    {
-        return Err("Capture region must be at least 24x24 pixels".to_string());
-    }
-
     let bounds = {
         let state = app.state::<AppState>();
         let guard = lock_state(&state);
         guard.backdrop_bounds.unwrap_or_else(get_virtual_screen_bounds)
     };
 
-    let phys_x = bounds.x + (selection.rel_x * bounds.width as f64).round() as i32;
-    let phys_y = bounds.y + (selection.rel_y * bounds.height as f64).round() as i32;
-    let phys_w = (selection.rel_w * bounds.width as f64).round().max(16.0) as i32;
-    let phys_h = (selection.rel_h * bounds.height as f64).round().max(16.0) as i32;
-
-    let scale = get_scale_for_point(phys_x + phys_w / 2, phys_y + phys_h / 2);
+    let phys_rect = resolve_selection_physical_rect(selection, bounds)?;
+    let scale = get_scale_for_point(
+        phys_rect.x + phys_rect.width / 2,
+        phys_rect.y + phys_rect.height / 2,
+    );
     let logical_rect = LogicalRect {
-        x: ((phys_x as f64) / scale).round() as i32,
-        y: ((phys_y as f64) / scale).round() as i32,
-        width: ((phys_w as f64) / scale).round().max(24.0) as i32,
-        height: ((phys_h as f64) / scale).round().max(24.0) as i32,
+        x: ((phys_rect.x as f64) / scale).round() as i32,
+        y: ((phys_rect.y as f64) / scale).round() as i32,
+        width: ((phys_rect.width as f64) / scale).round().max(24.0) as i32,
+        height: ((phys_rect.height as f64) / scale).round().max(24.0) as i32,
     };
 
-    let phys_rect = LogicalRect {
-        x: phys_x,
-        y: phys_y,
-        width: phys_w,
-        height: phys_h,
-    };
+    {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.last_capture_region = Some(phys_rect);
+        guard.backdrop_rgba = None;
+        guard.selector_windows.clear();
+        guard.selector_monitors.clear();
+    }
+
+    if let Some(target_hwnd) = selection.target_hwnd {
+        focus_window_hwnd(target_hwnd);
+    }
 
     if let Some(sel) = app.get_webview_window("region-selector") {
         let _ = exclude_overlay_window(&sel, true);
@@ -1321,6 +1575,60 @@ pub async fn start_scroll_capture(
     }
 
     Ok(())
+}
+
+#[tauri::command]
+pub async fn instant_capture_region(
+    app: AppHandle,
+    selection: SelectionPayload,
+) -> Result<CaptureCompletedPayload, String> {
+    let (bounds, backdrop_opt) = {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        let b = guard.backdrop_bounds.unwrap_or_else(get_virtual_screen_bounds);
+        let rect = match resolve_selection_physical_rect(selection, b) {
+            Ok(r) => r,
+            Err(err) => return Err(err),
+        };
+        guard.phase = CapturePhase::Finishing;
+        guard.capture_running.store(false, Ordering::SeqCst);
+        guard.auto_scroll.store(false, Ordering::SeqCst);
+        guard.delay_cancel.store(true, Ordering::SeqCst);
+        guard.last_capture_region = Some(rect);
+        guard.backdrop_png_b64 = None;
+        guard.selector_windows.clear();
+        guard.selector_monitors.clear();
+        let img = guard.backdrop_rgba.take();
+        (b, img)
+    };
+
+    let phys_rect = resolve_selection_physical_rect(selection, bounds)?;
+    close_overlay_windows(&app);
+    dwm_flush();
+    tokio_sleep_ms(30).await;
+
+    let captured = match backdrop_opt {
+        Some(ref bg) => crop_backdrop_rgba(bg, bounds, phys_rect)
+            .or_else(|_| grab_physical_rgba(phys_rect.x, phys_rect.y, phys_rect.width, phys_rect.height)),
+        None => grab_physical_rgba(phys_rect.x, phys_rect.y, phys_rect.width, phys_rect.height),
+    };
+
+    let image = match captured {
+        Ok(img) => img,
+        Err(err) => {
+            reset_after_finish(&app);
+            show_main_window(&app);
+            emit_capture_failed(&app, err.clone());
+            return Err(err);
+        }
+    };
+
+    let scale = get_scale_for_point(
+        phys_rect.x + phys_rect.width / 2,
+        phys_rect.y + phys_rect.height / 2,
+    );
+    let raw_frames = vec![image.clone()];
+    record_and_emit_capture(&app, image, raw_frames, scale, 1, Vec::new(), Vec::new(), false)
 }
 
 #[tauri::command]
@@ -1432,6 +1740,86 @@ pub fn manual_snap(app: AppHandle, state: State<'_, AppState>) -> Result<Capture
     Ok(payload)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn record_and_emit_capture(
+    app: &AppHandle,
+    image: RgbaImage,
+    raw_frames: Vec<RgbaImage>,
+    scale: f64,
+    used_frames: usize,
+    seam_ys: Vec<u32>,
+    gaps: Vec<crate::stitcher::SeamGap>,
+    reached_limit: bool,
+) -> Result<CaptureCompletedPayload, String> {
+    let (w, h) = image.dimensions();
+    let png_bytes = match encode_rgba_as_png(&image) {
+        Ok(b) => b,
+        Err(err) => {
+            {
+                let state = app.state::<AppState>();
+                let mut guard = lock_state(&state);
+                guard.raw_frames = raw_frames;
+            }
+            reset_after_finish(app);
+            show_main_window(app);
+            emit_capture_failed(app, err.clone());
+            return Err(err);
+        }
+    };
+
+    let filename = format!(
+        "ScrollForge_capture_{}.png",
+        Local::now().format("%Y-%m-%d_%H-%M-%S")
+    );
+    let capture_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos().to_string())
+        .unwrap_or_else(|_| filename.clone());
+    let payload = CaptureCompletedPayload {
+        id: capture_id,
+        image_base64: B64.encode(&png_bytes),
+        width: w,
+        height: h,
+        used_frames,
+        seam_ys,
+        gaps,
+        filename: filename.clone(),
+        reached_limit,
+    };
+
+    let history_dir = {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.raw_frames = raw_frames;
+        guard.last_stitch_scale = scale;
+        guard.dropped_frame_indices.clear();
+        guard.overlap_nudges.clear();
+        guard.latest_capture = Some(payload.clone());
+        guard.phase = CapturePhase::Idle;
+        guard.active_region = None;
+        guard.hud_rect = None;
+        guard.hud_excluded = false;
+        guard.main_was_visible = false;
+        guard.config_dir.join("history")
+    };
+
+    if let Ok(cached_path) = cache_capture_png(&history_dir, &filename, &png_bytes) {
+        try_record_history(
+            app,
+            &image,
+            &cached_path,
+            filename,
+            used_frames,
+            "capture",
+            true,
+        );
+    }
+
+    show_main_window(app);
+    let _ = app.emit("capture-completed", payload.clone());
+    Ok(payload)
+}
+
 async fn finish_inner(app: AppHandle) -> Result<CaptureCompletedPayload, String> {
     let (frames, min_conf, region) = {
         let state = app.state::<AppState>();
@@ -1486,73 +1874,16 @@ async fn finish_inner(app: AppHandle) -> Result<CaptureCompletedPayload, String>
         }
     };
 
-    let (w, h) = res.image.dimensions();
-    let png_bytes = match encode_rgba_as_png(&res.image) {
-        Ok(b) => b,
-        Err(err) => {
-            {
-                let state = app.state::<AppState>();
-                let mut guard = lock_state(&state);
-                guard.raw_frames = final_frames;
-            }
-            reset_after_finish(&app);
-            show_main_window(&app);
-            emit_capture_failed(&app, err.clone());
-            return Err(err);
-        }
-    };
-
-    let filename = format!(
-        "ScrollForge_capture_{}.png",
-        Local::now().format("%Y-%m-%d_%H-%M-%S")
-    );
-    let capture_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos().to_string())
-        .unwrap_or_else(|_| filename.clone());
-    let payload = CaptureCompletedPayload {
-        id: capture_id,
-        image_base64: B64.encode(&png_bytes),
-        width: w,
-        height: h,
-        used_frames: res.used_frames,
-        seam_ys: res.seam_ys,
-        gaps: res.gaps,
-        filename: filename.clone(),
-        reached_limit: res.reached_limit,
-    };
-
-    let history_dir = {
-        let state = app.state::<AppState>();
-        let mut guard = lock_state(&state);
-        guard.raw_frames = final_frames;
-        guard.last_stitch_scale = scale;
-        guard.dropped_frame_indices.clear();
-        guard.overlap_nudges.clear();
-        guard.latest_capture = Some(payload.clone());
-        guard.phase = CapturePhase::Idle;
-        guard.active_region = None;
-        guard.hud_rect = None;
-        guard.hud_excluded = false;
-        guard.main_was_visible = false;
-        guard.config_dir.join("history")
-    };
-
-    if let Ok(cached_path) = cache_capture_png(&history_dir, &filename, &png_bytes) {
-        try_record_history(
-            &app,
-            &res.image,
-            &cached_path,
-            filename,
-            res.used_frames,
-            "capture",
-            true,
-        );
-    }
-
-    show_main_window(&app);
-    let _ = app.emit("capture-completed", payload.clone());
-    Ok(payload)
+    record_and_emit_capture(
+        &app,
+        res.image,
+        final_frames,
+        scale,
+        res.used_frames,
+        res.seam_ys,
+        res.gaps,
+        res.reached_limit,
+    )
 }
 
 fn reset_after_finish(app: &AppHandle) {
@@ -2377,6 +2708,7 @@ mod tests {
             "region-selector",
             "capture-hud",
             "region-border",
+            "capture-countdown",
             "pin-*",
         ] {
             assert!(
@@ -2394,6 +2726,80 @@ mod tests {
             perms.contains(&"core:event:default"),
             "capabilities/default.json must grant core:event:default"
         );
+    }
+
+    #[test]
+    fn resolve_selection_physical_rect_supports_direct_and_relative_rects() {
+        let bounds = VirtualBounds {
+            x: -1920,
+            y: 0,
+            width: 3840,
+            height: 1080,
+        };
+        let direct = SelectionPayload {
+            rel_x: 0.0,
+            rel_y: 0.0,
+            rel_w: 0.0,
+            rel_h: 0.0,
+            logical_x: 0,
+            logical_y: 0,
+            logical_w: 0,
+            logical_h: 0,
+            phys_rect: Some(r(100, -40, 1280, 900)),
+            target_hwnd: Some(99),
+        };
+        assert_eq!(
+            resolve_selection_physical_rect(direct, bounds).expect("clipped direct rect"),
+            r(100, 0, 1280, 860)
+        );
+
+        let relative = SelectionPayload {
+            rel_x: 0.5,
+            rel_y: 0.25,
+            rel_w: 0.25,
+            rel_h: 0.5,
+            logical_x: 100,
+            logical_y: 100,
+            logical_w: 400,
+            logical_h: 300,
+            phys_rect: None,
+            target_hwnd: None,
+        };
+        assert_eq!(
+            resolve_selection_physical_rect(relative, bounds).expect("relative rect"),
+            r(0, 270, 960, 540)
+        );
+
+        let too_small = SelectionPayload {
+            rel_x: 0.1,
+            rel_y: 0.1,
+            rel_w: 0.001,
+            rel_h: 0.001,
+            logical_x: 10,
+            logical_y: 10,
+            logical_w: 10,
+            logical_h: 10,
+            phys_rect: None,
+            target_hwnd: None,
+        };
+        assert!(resolve_selection_physical_rect(too_small, bounds).is_err());
+    }
+
+    #[test]
+    fn crop_backdrop_rgba_extracts_requested_subregion() {
+        use image::Rgba;
+        let mut bg = RgbaImage::from_pixel(200, 120, Rgba([10, 20, 30, 255]));
+        bg.put_pixel(150, 80, Rgba([201, 243, 29, 255]));
+        let bounds = VirtualBounds {
+            x: -100,
+            y: 0,
+            width: 200,
+            height: 120,
+        };
+        let cropped = crop_backdrop_rgba(&bg, bounds, r(40, 70, 30, 20)).expect("cropped");
+        assert_eq!(cropped.dimensions(), (30, 20));
+        assert_eq!(*cropped.get_pixel(10, 10), Rgba([201, 243, 29, 255]));
+        assert!(crop_backdrop_rgba(&bg, bounds, r(80, 10, 50, 20)).is_err());
     }
 
     #[test]

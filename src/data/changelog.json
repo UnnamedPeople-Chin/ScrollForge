@@ -1,5 +1,29 @@
 [
   {
+    "version": "0.5.8",
+    "date": "2026-12-06",
+    "title": "Borderless Fullscreen Overlay & Smart Capture Modes",
+    "summary": "Edge-to-edge fullscreen capture overlay with zero border artifacts, plus Region, Window, and Full Screen modes with Instant Snap, Repeat Last, Delay Timer, and 10x Pixel Loupe.",
+    "changes": [
+      {
+        "kind": "fixed",
+        "text": "Capture overlay now covers the entire virtual desktop edge-to-edge above the taskbar with zero left-edge DWM border lines or rounded corner insets on Windows."
+      },
+      {
+        "kind": "new",
+        "text": "Added Region (1), Window (2), and Full Screen (3) capture modes in the floating overlay bar with live Z-order window snapping and monitor readouts."
+      },
+      {
+        "kind": "new",
+        "text": "Added Scroll vs Instant Snap toggle (S) so single-frame region, window, or full-screen screenshots open straight into Studio."
+      },
+      {
+        "kind": "new",
+        "text": "Added 10x Pixel Magnifier Loupe with live HEX Eyedropper (C to copy), Repeat Last Region (L) with dashed preview, and 3s/5s Delay Countdown (D)."
+      }
+    ]
+  },
+  {
     "version": "0.5.7",
     "date": "2026-12-06",
     "title": "Smart Auto-Updater, Shortcuts Sheet & UI Motion Polish",

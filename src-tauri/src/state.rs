@@ -1,4 +1,6 @@
-use crate::capture::{CaptureRegion, HotkeyHandle, LogicalRect, VirtualBounds};
+use crate::capture::{
+    CaptureMonitorInfo, CaptureRegion, CaptureWindowInfo, HotkeyHandle, LogicalRect, VirtualBounds,
+};
 use crate::settings::AppSettings;
 use crate::stitcher::SeamGap;
 use image::RgbaImage;
@@ -47,7 +49,11 @@ pub struct SessionState {
     pub overlap_nudges: HashMap<usize, i32>,
     pub pinned_images: HashMap<String, ImagePayload>,
     pub backdrop_png_b64: Option<String>,
+    pub backdrop_rgba: Option<RgbaImage>,
     pub backdrop_bounds: Option<VirtualBounds>,
+    pub selector_windows: Vec<CaptureWindowInfo>,
+    pub selector_monitors: Vec<CaptureMonitorInfo>,
+    pub last_capture_region: Option<LogicalRect>,
     pub active_region: Option<CaptureRegion>,
     pub hud_rect: Option<LogicalRect>,
     pub hud_excluded: bool,
@@ -55,6 +61,7 @@ pub struct SessionState {
     pub capture_running: Arc<AtomicBool>,
     pub auto_scroll: Arc<AtomicBool>,
     pub auto_scroll_up: Arc<AtomicBool>,
+    pub delay_cancel: Arc<AtomicBool>,
     pub settings: AppSettings,
     pub settings_path: PathBuf,
     pub config_dir: PathBuf,
@@ -80,7 +87,11 @@ impl SessionState {
             overlap_nudges: HashMap::new(),
             pinned_images: HashMap::new(),
             backdrop_png_b64: None,
+            backdrop_rgba: None,
             backdrop_bounds: None,
+            selector_windows: Vec::new(),
+            selector_monitors: Vec::new(),
+            last_capture_region: None,
             active_region: None,
             hud_rect: None,
             hud_excluded: false,
@@ -88,6 +99,7 @@ impl SessionState {
             capture_running: Arc::new(AtomicBool::new(false)),
             auto_scroll: Arc::new(AtomicBool::new(false)),
             auto_scroll_up: Arc::new(AtomicBool::new(false)),
+            delay_cancel: Arc::new(AtomicBool::new(false)),
             settings,
             settings_path,
             config_dir,

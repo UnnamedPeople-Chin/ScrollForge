@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { CaptureCountdownView, RegionSelectorView } from "../components/OverlayViews";
 import { ToastStack } from "../components/Toast";
 import { TrayMenuView } from "../components/TrayMenuView";
 import { LAST_SEEN_VERSION_KEY } from "../lib/changelog";
@@ -401,20 +402,22 @@ describe("ScrollForge Studio App", () => {
   });
 
   it("auto-opens What's New dialog once after an update and toggles earlier releases", async () => {
-    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.6");
+    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.7");
     render(<App />);
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(screen.getByText("Updated from v0.5.6")).toBeInTheDocument();
+    expect(screen.getByText("Updated from v0.5.7")).toBeInTheDocument();
     expect(
-      screen.getByText("Smart Auto-Updater, Shortcuts Sheet & UI Motion Polish"),
+      screen.getByText("Borderless Fullscreen Overlay & Smart Capture Modes"),
     ).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.7");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.8");
 
     const toggleBtn = screen.getByRole("button", { name: /Show earlier releases/i });
     fireEvent.click(toggleBtn);
-    expect(screen.getByText("Configurable Tray Left-Click Action")).toBeInTheDocument();
+    expect(
+      screen.getByText("Smart Auto-Updater, Shortcuts Sheet & UI Motion Polish"),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Got it/i }));
     await waitFor(() => {
@@ -428,6 +431,68 @@ describe("ScrollForge Studio App", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.7");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.8");
+  });
+
+  it("renders RegionSelectorView with target modes, scroll/snap switch, and keyboard switching", async () => {
+    const spy = vi.spyOn(tauriApi, "getSelectorBackdrop").mockResolvedValueOnce({
+      image_base64: "",
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      windows: [
+        {
+          hwnd: 123,
+          title: "Editor Window",
+          rect: { x: 120, y: 80, width: 1100, height: 760 },
+        },
+      ],
+      monitors: [
+        {
+          index: 1,
+          name: "Display 1",
+          is_primary: true,
+          rect: { x: 0, y: 0, width: 1920, height: 1080 },
+          scale_factor: 1,
+        },
+      ],
+      last_region: { x: 200, y: 120, width: 640, height: 480 },
+    });
+    try {
+      render(<RegionSelectorView />);
+      const regionRadio = await screen.findByRole("radio", { name: /Region/i });
+      const windowRadio = screen.getByRole("radio", { name: /Window/i });
+      const fullRadio = screen.getByRole("radio", { name: /Full Screen/i });
+      const scrollRadio = screen.getByRole("radio", { name: /Scroll/i });
+      const snapRadio = screen.getByRole("radio", { name: /Snap/i });
+
+      expect(regionRadio).toHaveAttribute("aria-checked", "true");
+      expect(scrollRadio).toHaveAttribute("aria-checked", "true");
+      expect(await screen.findByRole("button", { name: /Last/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /3s/i })).toBeInTheDocument();
+
+      fireEvent.click(windowRadio);
+      expect(windowRadio).toHaveAttribute("aria-checked", "true");
+      expect(screen.getByText("Editor Window")).toBeInTheDocument();
+      expect(screen.getByText("1100 x 760 px")).toBeInTheDocument();
+
+      fireEvent.click(fullRadio);
+      expect(fullRadio).toHaveAttribute("aria-checked", "true");
+      expect(screen.getByText("Display 1 (Primary)")).toBeInTheDocument();
+
+      fireEvent.click(snapRadio);
+      expect(snapRadio).toHaveAttribute("aria-checked", "true");
+
+      fireEvent.keyDown(window, { key: "1" });
+      expect(regionRadio).toHaveAttribute("aria-checked", "true");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("renders CaptureCountdownView with initial remaining seconds", () => {
+    window.location.hash = "#/capture-countdown?secs=5";
+    render(<CaptureCountdownView />);
+    expect(screen.getByText("Capturing in 5s")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Cancel/i })).toBeInTheDocument();
+    window.location.hash = "";
   });
 });

@@ -226,6 +226,23 @@ export interface LogicalRect {
   height: number;
 }
 
+export type CaptureTargetMode = "region" | "window" | "fullscreen";
+export type CaptureActionMode = "scroll" | "snap";
+
+export interface CaptureWindowInfo {
+  hwnd: number;
+  title: string;
+  rect: LogicalRect;
+}
+
+export interface CaptureMonitorInfo {
+  index: number;
+  name: string;
+  is_primary: boolean;
+  rect: LogicalRect;
+  scale_factor: number;
+}
+
 export interface SelectionPayload {
   rel_x: number;
   rel_y: number;
@@ -235,11 +252,20 @@ export interface SelectionPayload {
   logical_y: number;
   logical_w: number;
   logical_h: number;
+  phys_rect?: LogicalRect | null;
+  target_hwnd?: number | null;
 }
 
 export interface SelectorBackdropPayload {
   image_base64: string;
   bounds: VirtualBounds;
+  windows: CaptureWindowInfo[];
+  monitors: CaptureMonitorInfo[];
+  last_region?: LogicalRect | null;
+}
+
+export interface CountdownTickPayload {
+  remaining: number;
 }
 
 export interface ImagePayload {

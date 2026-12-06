@@ -4,6 +4,7 @@ import { EmptyState } from "./components/EmptyState";
 import { HeaderBar } from "./components/HeaderBar";
 import { INK_COLORS, OptionsBar } from "./components/OptionsBar";
 import {
+  CaptureCountdownView,
   CaptureHudView,
   PinnedWindowView,
   RegionBorderView,
@@ -211,7 +212,7 @@ function StudioApp() {
   const [restitching, setRestitching] = useState<boolean>(false);
   const [ocrModal, setOcrModal] = useState<OcrModalState>(EMPTY_OCR_MODAL);
   const [recentCaptures, setRecentCaptures] = useState<RecentCaptureEntry[]>([]);
-  const [appVersion, setAppVersion] = useState<string>("0.5.7");
+  const [appVersion, setAppVersion] = useState<string>("0.5.8");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -2022,6 +2023,7 @@ export function App() {
   if (hash === "#/region-selector") return <RegionSelectorView />;
   if (hash === "#/region-border") return <RegionBorderView />;
   if (hash === "#/capture-hud") return <CaptureHudView />;
+  if (hash.startsWith("#/capture-countdown")) return <CaptureCountdownView />;
   if (hash === "#/tray-menu") return <TrayMenuView />;
   if (hash.startsWith("#/pin")) return <PinnedWindowView />;
   return <StudioApp />;

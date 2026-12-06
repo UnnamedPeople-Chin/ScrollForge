@@ -31,6 +31,53 @@ pub struct CaptureRegion {
     pub scale_factor: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CaptureWindowInfo {
+    pub hwnd: isize,
+    pub title: String,
+    pub rect: LogicalRect,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CaptureMonitorInfo {
+    pub index: usize,
+    pub name: String,
+    pub is_primary: bool,
+    pub rect: LogicalRect,
+    pub scale_factor: f64,
+}
+
+pub fn clip_rect_to_bounds(rect: LogicalRect, bounds: VirtualBounds) -> Option<LogicalRect> {
+    let x1 = rect.x.max(bounds.x);
+    let y1 = rect.y.max(bounds.y);
+    let x2 = (rect.x + rect.width).min(bounds.x + bounds.width);
+    let y2 = (rect.y + rect.height).min(bounds.y + bounds.height);
+    let width = x2 - x1;
+    let height = y2 - y1;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(LogicalRect {
+        x: x1,
+        y: y1,
+        width,
+        height,
+    })
+}
+
+pub fn hit_test_window(
+    windows: &[CaptureWindowInfo],
+    phys_x: i32,
+    phys_y: i32,
+) -> Option<&CaptureWindowInfo> {
+    windows.iter().find(|win| {
+        phys_x >= win.rect.x
+            && phys_x < win.rect.x + win.rect.width
+            && phys_y >= win.rect.y
+            && phys_y < win.rect.y + win.rect.height
+    })
+}
+
 pub fn frame_diff_mae(a: &RgbaImage, b: &RgbaImage) -> f32 {
     if a.dimensions() != b.dimensions() {
         return 999.0;
@@ -71,7 +118,9 @@ mod platform {
     use std::thread;
     use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
-        DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+        DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
+        DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWM_WINDOW_CORNER_PREFERENCE,
     };
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
@@ -86,10 +135,17 @@ mod platform {
         INPUT_0, INPUT_MOUSE, MOD_NOREPEAT, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics,
-        GetWindowDisplayAffinity, PeekMessageW, PostThreadMessageW, SetCursorPos,
-        SetWindowDisplayAffinity, MSG, PM_NOREMOVE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WINDOW_DISPLAY_AFFINITY, WM_APP, WM_HOTKEY,
+        EnumWindows, GetClassNameW, GetCursorPos, GetDesktopWindow, GetForegroundWindow,
+        GetMessageW, GetShellWindow, GetSystemMetrics, GetWindowDisplayAffinity, GetWindowLongW,
+        GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, PeekMessageW, PostThreadMessageW, SetCursorPos, SetForegroundWindow,
+        SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+        HWND_TOPMOST, MSG, PM_NOREMOVE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+        WINDOW_DISPLAY_AFFINITY, WM_APP, WM_HOTKEY, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
+        WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_STATICEDGE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
     struct ScreenDcGuard(HDC);
@@ -333,6 +389,270 @@ mod platform {
                 size_of::<BOOL>() as u32,
             );
         }
+    }
+
+    pub fn strip_dwm_border_and_rounding(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        disable_dwm_transitions(hwnd);
+        unsafe {
+            let corner_pref: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                HWND(hwnd as _),
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner_pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast::<c_void>(),
+                size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+            // DWMWA_COLOR_NONE (0xFFFFFFFE) suppresses the Windows 11 1px border outline.
+            let border_none: u32 = 0xFFFF_FFFE;
+            let _ = DwmSetWindowAttribute(
+                HWND(hwnd as _),
+                DWMWA_BORDER_COLOR,
+                (&border_none as *const u32).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    pub fn apply_fullscreen_overlay_bounds(hwnd: isize, bounds: VirtualBounds) {
+        if hwnd == 0 {
+            return;
+        }
+        strip_dwm_border_and_rounding(hwnd);
+        unsafe {
+            let handle = HWND(hwnd as _);
+            let style = GetWindowLongW(handle, GWL_STYLE) as u32;
+            let clean_style = (style
+                & !(WS_CAPTION.0
+                    | WS_THICKFRAME.0
+                    | WS_BORDER.0
+                    | WS_DLGFRAME.0
+                    | WS_SYSMENU.0
+                    | WS_MINIMIZEBOX.0
+                    | WS_MAXIMIZEBOX.0))
+                | WS_POPUP.0;
+            let _ = SetWindowLongW(handle, GWL_STYLE, clean_style as i32);
+
+            let ex_style = GetWindowLongW(handle, GWL_EXSTYLE) as u32;
+            let clean_ex = (ex_style
+                & !(WS_EX_DLGMODALFRAME.0
+                    | WS_EX_WINDOWEDGE.0
+                    | WS_EX_CLIENTEDGE.0
+                    | WS_EX_STATICEDGE.0
+                    | WS_EX_APPWINDOW.0))
+                | WS_EX_TOPMOST.0
+                | WS_EX_TOOLWINDOW.0;
+            let _ = SetWindowLongW(handle, GWL_EXSTYLE, clean_ex as i32);
+
+            let _ = SetWindowPos(
+                handle,
+                HWND_TOPMOST,
+                bounds.x,
+                bounds.y,
+                bounds.width.max(320),
+                bounds.height.max(240),
+                SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    pub fn focus_window_hwnd(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let _ = SetForegroundWindow(HWND(hwnd as _));
+        }
+    }
+
+    unsafe extern "system" fn enum_monitors_full_cb(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rc: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let out = &mut *(data.0 as *mut Vec<(LogicalRect, bool, f64)>);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            rcMonitor: RECT::default(),
+            rcWork: RECT::default(),
+            dwFlags: 0,
+        };
+        if GetMonitorInfoW(hmon, &mut info).as_bool() {
+            let r = info.rcMonitor;
+            // MONITORINFOF_PRIMARY = 1
+            let is_primary = (info.dwFlags & 1) != 0;
+            let mut dpi_x = 96u32;
+            let mut dpi_y = 96u32;
+            let scale_factor =
+                if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+                    && dpi_x > 0
+                {
+                    (dpi_x as f64) / 96.0
+                } else {
+                    1.0
+                };
+            out.push((
+                LogicalRect {
+                    x: r.left,
+                    y: r.top,
+                    width: (r.right - r.left).max(1),
+                    height: (r.bottom - r.top).max(1),
+                },
+                is_primary,
+                scale_factor,
+            ));
+        }
+        BOOL(1)
+    }
+
+    pub fn get_all_monitors_physical() -> Vec<CaptureMonitorInfo> {
+        let mut raw = Vec::<(LogicalRect, bool, f64)>::new();
+        unsafe {
+            let ptr = (&mut raw as *mut Vec<(LogicalRect, bool, f64)>) as isize;
+            let _ = EnumDisplayMonitors(
+                HDC::default(),
+                None,
+                Some(enum_monitors_full_cb),
+                LPARAM(ptr),
+            );
+        }
+        raw.sort_by_key(|(rect, _, _)| (rect.x, rect.y));
+        raw.into_iter()
+            .enumerate()
+            .map(|(i, (rect, is_primary, scale_factor))| CaptureMonitorInfo {
+                index: i + 1,
+                name: format!("Display {}", i + 1),
+                is_primary,
+                rect,
+                scale_factor,
+            })
+            .collect()
+    }
+
+    struct EnumWindowsCtx {
+        own_pid: u32,
+        shell_hwnd: HWND,
+        desktop_hwnd: HWND,
+        bounds: VirtualBounds,
+        out: Vec<CaptureWindowInfo>,
+    }
+
+    unsafe extern "system" fn enum_capturable_window_cb(hwnd: HWND, data: LPARAM) -> BOOL {
+        let ctx = &mut *(data.0 as *mut EnumWindowsCtx);
+        if hwnd == ctx.shell_hwnd || hwnd == ctx.desktop_hwnd {
+            return BOOL(1);
+        }
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL(1);
+        }
+
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == ctx.own_pid {
+            return BOOL(1);
+        }
+
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+            return BOOL(1);
+        }
+        if (ex_style & WS_EX_LAYERED.0) != 0 && (ex_style & WS_EX_TRANSPARENT.0) != 0 {
+            return BOOL(1);
+        }
+
+        let mut cloaked: u32 = 0;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast::<c_void>(),
+            size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+        {
+            return BOOL(1);
+        }
+
+        let mut class_buf = [0u16; 128];
+        let class_len = GetClassNameW(hwnd, &mut class_buf);
+        if class_len > 0 {
+            let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+            if matches!(
+                class_name.as_str(),
+                "Progman"
+                    | "WorkerW"
+                    | "Shell_TrayWnd"
+                    | "Shell_SecondaryTrayWnd"
+                    | "EdgeUiInputTopWndClass"
+                    | "MultitaskingViewFrame"
+                    | "TaskListThumbnailWnd"
+            ) {
+                return BOOL(1);
+            }
+        }
+
+        let title_len = GetWindowTextLengthW(hwnd);
+        if title_len <= 0 {
+            return BOOL(1);
+        }
+        let mut title_buf = vec![0u16; (title_len as usize) + 2];
+        let copied = GetWindowTextW(hwnd, &mut title_buf);
+        if copied <= 0 {
+            return BOOL(1);
+        }
+        let title = String::from_utf16_lossy(&title_buf[..copied as usize])
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            return BOOL(1);
+        }
+
+        let mut win_rect = RECT::default();
+        let got_rect = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut win_rect as *mut RECT).cast::<c_void>(),
+            size_of::<RECT>() as u32,
+        )
+        .is_ok()
+            || GetWindowRect(hwnd, &mut win_rect).is_ok();
+        if !got_rect {
+            return BOOL(1);
+        }
+
+        let raw_rect = LogicalRect {
+            x: win_rect.left,
+            y: win_rect.top,
+            width: win_rect.right - win_rect.left,
+            height: win_rect.bottom - win_rect.top,
+        };
+        if let Some(clipped) = clip_rect_to_bounds(raw_rect, ctx.bounds) {
+            if clipped.width >= 48 && clipped.height >= 48 {
+                ctx.out.push(CaptureWindowInfo {
+                    hwnd: hwnd.0 as isize,
+                    title,
+                    rect: clipped,
+                });
+            }
+        }
+        BOOL(1)
+    }
+
+    pub fn enumerate_capturable_windows(bounds: VirtualBounds) -> Vec<CaptureWindowInfo> {
+        let mut ctx = EnumWindowsCtx {
+            own_pid: std::process::id(),
+            shell_hwnd: unsafe { GetShellWindow() },
+            desktop_hwnd: unsafe { GetDesktopWindow() },
+            bounds,
+            out: Vec::new(),
+        };
+        unsafe {
+            let ptr = (&mut ctx as *mut EnumWindowsCtx) as isize;
+            let _ = EnumWindows(Some(enum_capturable_window_cb), LPARAM(ptr));
+        }
+        ctx.out
     }
 
     pub fn dwm_flush() {
@@ -600,6 +920,31 @@ mod platform {
 
     pub fn disable_dwm_transitions(_hwnd: isize) {}
 
+    pub fn strip_dwm_border_and_rounding(_hwnd: isize) {}
+
+    pub fn apply_fullscreen_overlay_bounds(_hwnd: isize, _bounds: VirtualBounds) {}
+
+    pub fn focus_window_hwnd(_hwnd: isize) {}
+
+    pub fn get_all_monitors_physical() -> Vec<CaptureMonitorInfo> {
+        vec![CaptureMonitorInfo {
+            index: 1,
+            name: "Display 1".to_string(),
+            is_primary: true,
+            rect: LogicalRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            scale_factor: 1.0,
+        }]
+    }
+
+    pub fn enumerate_capturable_windows(_bounds: VirtualBounds) -> Vec<CaptureWindowInfo> {
+        Vec::new()
+    }
+
     pub fn dwm_flush() {}
 
     pub fn is_key_pressed(_vk: i32) -> bool {
@@ -647,11 +992,13 @@ mod platform {
 }
 
 pub use platform::{
-    disable_dwm_transitions, dwm_flush, exclude_hwnd_from_capture,
-    get_all_monitor_work_rects_physical, get_foreground_hwnd, get_hwnd_display_affinity,
-    get_key_state_flags, get_monitor_available_logical_rect, get_monitor_work_rect_physical,
-    get_scale_for_point, get_virtual_screen_bounds, grab_physical_rgba, is_key_pressed,
-    send_mouse_wheel_at, set_hwnd_capture_excluded, spawn_global_hotkey_listener, HotkeyHandle,
+    apply_fullscreen_overlay_bounds, disable_dwm_transitions, dwm_flush,
+    enumerate_capturable_windows, exclude_hwnd_from_capture, focus_window_hwnd,
+    get_all_monitor_work_rects_physical, get_all_monitors_physical, get_foreground_hwnd,
+    get_hwnd_display_affinity, get_key_state_flags, get_monitor_available_logical_rect,
+    get_monitor_work_rect_physical, get_scale_for_point, get_virtual_screen_bounds,
+    grab_physical_rgba, is_key_pressed, send_mouse_wheel_at, set_hwnd_capture_excluded,
+    spawn_global_hotkey_listener, strip_dwm_border_and_rounding, HotkeyHandle,
 };
 
 #[cfg(test)]
@@ -672,5 +1019,94 @@ mod tests {
     #[test]
     fn exclude_hwnd_zero_safely_returns_false() {
         assert!(!exclude_hwnd_from_capture(0));
+    }
+
+    #[test]
+    fn clip_rect_to_bounds_clamps_maximized_and_rejects_outside() {
+        let bounds = VirtualBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let maximized = LogicalRect {
+            x: -8,
+            y: -8,
+            width: 1936,
+            height: 1096,
+        };
+        assert_eq!(
+            clip_rect_to_bounds(maximized, bounds),
+            Some(LogicalRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            })
+        );
+
+        let partial = LogicalRect {
+            x: 1600,
+            y: 100,
+            width: 600,
+            height: 400,
+        };
+        assert_eq!(
+            clip_rect_to_bounds(partial, bounds),
+            Some(LogicalRect {
+                x: 1600,
+                y: 100,
+                width: 320,
+                height: 400,
+            })
+        );
+
+        let outside = LogicalRect {
+            x: 1920,
+            y: 0,
+            width: 300,
+            height: 300,
+        };
+        assert_eq!(clip_rect_to_bounds(outside, bounds), None);
+    }
+
+    #[test]
+    fn hit_test_window_respects_z_order_and_boundaries() {
+        let front = CaptureWindowInfo {
+            hwnd: 101,
+            title: "Front Modal".to_string(),
+            rect: LogicalRect {
+                x: 100,
+                y: 100,
+                width: 400,
+                height: 300,
+            },
+        };
+        let back = CaptureWindowInfo {
+            hwnd: 202,
+            title: "Browser".to_string(),
+            rect: LogicalRect {
+                x: 0,
+                y: 0,
+                width: 1200,
+                height: 800,
+            },
+        };
+        let windows = vec![front.clone(), back.clone()];
+
+        assert_eq!(
+            hit_test_window(&windows, 250, 200).map(|w| w.hwnd),
+            Some(101)
+        );
+        assert_eq!(
+            hit_test_window(&windows, 600, 500).map(|w| w.hwnd),
+            Some(202)
+        );
+        // Right/bottom edges are exclusive
+        assert_eq!(
+            hit_test_window(&windows, 500, 400).map(|w| w.hwnd),
+            Some(202)
+        );
+        assert_eq!(hit_test_window(&windows, 1500, 900), None);
     }
 }

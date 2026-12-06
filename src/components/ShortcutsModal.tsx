@@ -48,10 +48,11 @@ export function ShortcutsModal({
     {
       title: "Capture & Window",
       items: [
-        { label: "Start region capture", keys: captureKeys },
-        { label: "Finish & stitch", keys: ["F10"] },
-        { label: "Manual snap", keys: ["Space"] },
-        { label: "Cancel capture", keys: ["Esc x2"] },
+        { label: "Start capture overlay", keys: captureKeys },
+        { label: "Region / Window / Full", keys: ["1", "2", "3"] },
+        { label: "Toggle Scroll / Snap", keys: ["S"] },
+        { label: "Delay 3s / Last / Hex", keys: ["D", "L", "C"] },
+        { label: "Finish & stitch / Snap", keys: ["F10", "Space"] },
         { label: "Settings / Shortcuts", keys: ["Ctrl+,", "?"] },
       ],
     },
