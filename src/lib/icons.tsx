@@ -43,6 +43,9 @@ export type IconName =
   | "monitor"
   | "scroll"
   | "timer"
+  | "grip"
+  | "arrowDown"
+  | "arrowUp"
   | "Rectangle"
   | "Ellipse"
   | "Arrow"
@@ -91,6 +94,9 @@ const PATHS: Record<IconName, string> = {
   monitor: "M3 4h18v12H3zM8 20h8M12 16v4",
   scroll: "M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4",
   timer: "M12 8v5l3 2M12 22a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM9 2h6",
+  grip: "M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01",
+  arrowDown: "M12 5v14M7 14l5 5 5-5",
+  arrowUp: "M12 19V5M7 10l5-5 5 5",
   Rectangle: "M4 6h16v12H4z",
   Ellipse: "M12 5c4.7 0 8 3 8 7s-3.3 7-8 7-8-3-8-7 3.3-7 8-7z",
   Arrow: "M5 19L19 5M9 5h10v10",

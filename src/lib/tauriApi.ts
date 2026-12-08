@@ -484,13 +484,13 @@ export async function clearRecentCaptures(): Promise<void> {
 
 export async function getAppVersion(): Promise<string> {
   if (!isTauriRuntime()) {
-    return "0.5.8";
+    return "0.5.9";
   }
   try {
     const { getVersion } = await import("@tauri-apps/api/app");
     return await getVersion();
   } catch {
-    return "0.5.8";
+    return "0.5.9";
   }
 }
 
@@ -516,7 +516,7 @@ export async function getTrayMenuState(): Promise<TrayMenuStatePayload> {
       theme: saved === "light" ? "light" : "dark",
       capture_hotkey: "F9",
       capture_hotkey_alt: "Ctrl+Alt+S",
-      version: "0.5.8",
+      version: "0.5.9",
       update_version: null,
       update_ready: false,
     };

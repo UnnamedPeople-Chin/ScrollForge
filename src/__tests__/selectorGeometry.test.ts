@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   buildSelectionPayloadFromPhysical,
   buildSelectionPayloadFromViewport,
+  clampBarCustomPosition,
+  classifyBarProximity,
   computeDragRect,
   computeLoupePosition,
   findHoveredMonitor,
   findHoveredWindow,
   rectToViewport,
   rgbToHex,
+  shouldAutoFlipBar,
   viewportPointToPhysical,
   viewportRectToPhysical,
 } from "../lib/selectorGeometry";
@@ -108,5 +111,32 @@ describe("selectorGeometry helpers", () => {
     });
     expect(rgbToHex(201, 243, 29)).toBe("#C9F31D");
     expect(rgbToHex(0, 15, 255)).toBe("#000FFF");
+  });
+
+  it("classifies toolbar proximity as inside, near, or far", () => {
+    const bar = { left: 400, top: 14, right: 900, bottom: 54 };
+    expect(classifyBarProximity(600, 34, bar, 56)).toBe("inside");
+    expect(classifyBarProximity(600, 80, bar, 56)).toBe("near");
+    expect(classifyBarProximity(355, 34, bar, 56)).toBe("near");
+    expect(classifyBarProximity(600, 120, bar, 56)).toBe("far");
+    expect(classifyBarProximity(200, 34, bar, 56)).toBe("far");
+  });
+
+  it("detects edge auto-flip band cleanly for top and bottom docks", () => {
+    const topBar = { left: 400, top: 14, right: 900, bottom: 54 };
+    expect(shouldAutoFlipBar(600, 5, topBar, "top", 1080)).toBe(true);
+    expect(shouldAutoFlipBar(200, 5, topBar, "top", 1080)).toBe(false);
+    expect(shouldAutoFlipBar(600, 14, topBar, "top", 1080)).toBe(false);
+
+    const botBar = { left: 400, top: 1026, right: 900, bottom: 1066 };
+    expect(shouldAutoFlipBar(600, 1075, botBar, "bottom", 1080)).toBe(true);
+    expect(shouldAutoFlipBar(200, 1075, botBar, "bottom", 1080)).toBe(false);
+    expect(shouldAutoFlipBar(600, 1060, botBar, "bottom", 1080)).toBe(false);
+  });
+
+  it("clamps custom dragged toolbar coordinates inside viewport padding", () => {
+    expect(clampBarCustomPosition(-20, -10, 520, 40, 1280, 720)).toEqual({ x: 8, y: 8 });
+    expect(clampBarCustomPosition(1100, 700, 520, 40, 1280, 720)).toEqual({ x: 752, y: 672 });
+    expect(clampBarCustomPosition(120, 90, 520, 40, 1280, 720)).toEqual({ x: 120, y: 90 });
   });
 });

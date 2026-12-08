@@ -402,21 +402,21 @@ describe("ScrollForge Studio App", () => {
   });
 
   it("auto-opens What's New dialog once after an update and toggles earlier releases", async () => {
-    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.7");
+    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.8");
     render(<App />);
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(screen.getByText("Updated from v0.5.7")).toBeInTheDocument();
+    expect(screen.getByText("Updated from v0.5.8")).toBeInTheDocument();
     expect(
-      screen.getByText("Borderless Fullscreen Overlay & Smart Capture Modes"),
+      screen.getByText("Smart Dodging Capture Toolbar & Drag-Through Selection"),
     ).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.8");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.9");
 
     const toggleBtn = screen.getByRole("button", { name: /Show earlier releases/i });
     fireEvent.click(toggleBtn);
     expect(
-      screen.getByText("Smart Auto-Updater, Shortcuts Sheet & UI Motion Polish"),
+      screen.getByText("Borderless Fullscreen Overlay & Smart Capture Modes"),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Got it/i }));
@@ -431,7 +431,7 @@ describe("ScrollForge Studio App", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.8");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.9");
   });
 
   it("renders RegionSelectorView with target modes, scroll/snap switch, and keyboard switching", async () => {
@@ -485,6 +485,71 @@ describe("ScrollForge Studio App", () => {
       expect(regionRadio).toHaveAttribute("aria-checked", "true");
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it("supports drag-through from toolbar buttons, proximity shrink, and dock flipping", async () => {
+    const backdropSpy = vi.spyOn(tauriApi, "getSelectorBackdrop").mockResolvedValueOnce({
+      image_base64: "",
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      windows: [],
+      monitors: [
+        {
+          index: 1,
+          name: "Display 1",
+          is_primary: true,
+          rect: { x: 0, y: 0, width: 1920, height: 1080 },
+          scale_factor: 1,
+        },
+      ],
+      last_region: null,
+    });
+    const scrollSpy = vi.spyOn(tauriApi, "startScrollCapture").mockResolvedValueOnce(undefined);
+    try {
+      render(<RegionSelectorView />);
+      const bar = await screen.findByRole("toolbar", { name: "Capture selector controls" });
+      const rectSpy = vi.spyOn(bar, "getBoundingClientRect").mockReturnValue({
+        left: 380,
+        top: 14,
+        right: 900,
+        bottom: 54,
+        width: 520,
+        height: 40,
+        x: 380,
+        y: 14,
+        toJSON: () => ({}),
+      });
+
+      // Proximity shrink when cursor approaches within 56px outside toolbar
+      fireEvent.mouseMove(window, { clientX: 600, clientY: 90 });
+      expect(bar).toHaveClass("is-near");
+      fireEvent.mouseMove(window, { clientX: 600, clientY: 200 });
+      expect(bar).not.toHaveClass("is-near");
+
+      // Space & flip button toggle bottom/top docking
+      fireEvent.keyDown(window, { key: " " });
+      expect(bar).toHaveClass("is-bottom");
+      const flipBtn = screen.getByRole("button", { name: "Move toolbar to top" });
+      fireEvent.click(flipBtn);
+      expect(bar).not.toHaveClass("is-bottom");
+
+      // Dragging > 5px starting on Window radio initiates Region drag instead of switching mode
+      const regionRadio = screen.getByRole("radio", { name: /Region/i });
+      const windowRadio = screen.getByRole("radio", { name: /Window/i });
+      fireEvent.mouseDown(windowRadio, { button: 0, clientX: 520, clientY: 32 });
+      fireEvent.mouseMove(window, { clientX: 740, clientY: 232 });
+      fireEvent.click(windowRadio);
+      expect(regionRadio).toHaveAttribute("aria-checked", "true");
+      expect(windowRadio).toHaveAttribute("aria-checked", "false");
+      expect(bar).toHaveClass("is-hidden");
+      expect(screen.getByText(/\d+ x \d+ px/)).toBeInTheDocument();
+
+      fireEvent.mouseUp(window, { button: 0, clientX: 740, clientY: 232 });
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      rectSpy.mockRestore();
+    } finally {
+      scrollSpy.mockRestore();
+      backdropSpy.mockRestore();
     }
   });
 

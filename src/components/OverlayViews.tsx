@@ -4,14 +4,18 @@ import { useSlidingIndicator } from "../lib/motion";
 import {
   buildSelectionPayloadFromPhysical,
   buildSelectionPayloadFromViewport,
+  clampBarCustomPosition,
+  classifyBarProximity,
   computeDragRect,
   computeLoupePosition,
   findHoveredMonitor,
   findHoveredWindow,
   rectToViewport,
   rgbToHex,
+  shouldAutoFlipBar,
   viewportPointToPhysical,
   viewportRectToPhysical,
+  type BarDock,
 } from "../lib/selectorGeometry";
 import {
   cancelCapture,
@@ -68,11 +72,20 @@ function readStoredAction(): CaptureActionMode {
 export function RegionSelectorView() {
   const modeSegRef = useRef<HTMLDivElement>(null);
   const actionSegRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const offscreenSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
   const loupeCanvasRef = useRef<HTMLCanvasElement>(null);
+  const originRef = useRef<{ x: number; y: number } | null>(null);
   const pressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const barRegionPressRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressBarClickRef = useRef<boolean>(false);
+  const barMoveRef = useRef<{ offsetX: number; offsetY: number; width: number; height: number } | null>(
+    null,
+  );
+  const shiftHeldRef = useRef<boolean>(false);
+  const barNearRef = useRef<boolean>(false);
   const copiedTimerRef = useRef<number | null>(null);
   const busyRef = useRef<boolean>(false);
 
@@ -85,6 +98,10 @@ export function RegionSelectorView() {
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
   const [shiftHeld, setShiftHeld] = useState<boolean>(false);
   const [overBar, setOverBar] = useState<boolean>(false);
+  const [barNear, setBarNear] = useState<boolean>(false);
+  const [barDock, setBarDock] = useState<BarDock>("top");
+  const [barCustomPos, setBarCustomPos] = useState<{ x: number; y: number } | null>(null);
+  const [draggingBar, setDraggingBar] = useState<boolean>(false);
   const [lastHovered, setLastHovered] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
   const [hexInfo, setHexInfo] = useState<{ hex: string; physX: number; physY: number }>({
@@ -101,17 +118,39 @@ export function RegionSelectorView() {
   const modePill = useSlidingIndicator(modeSegRef, mode, true);
   const actionPill = useSlidingIndicator(actionSegRef, action, true);
 
-  const setMode = useCallback((next: CaptureTargetMode) => {
-    setModeState(next);
-    setOrigin(null);
-    setCurr(null);
-    pressStartRef.current = null;
-    try {
-      localStorage.setItem(SELECTOR_MODE_KEY, next);
-    } catch {
-      // Ignore storage access errors.
-    }
+  const updateOrigin = useCallback((pt: { x: number; y: number } | null) => {
+    originRef.current = pt;
+    setOrigin(pt);
   }, []);
+
+  const updateBarNear = useCallback((next: boolean) => {
+    barNearRef.current = next;
+    setBarNear(next);
+  }, []);
+
+  const toggleBarDock = useCallback(() => {
+    setBarCustomPos(null);
+    updateBarNear(false);
+    setOverBar(false);
+    setBarDock((prev) => (prev === "top" ? "bottom" : "top"));
+  }, [updateBarNear]);
+
+  const setMode = useCallback(
+    (next: CaptureTargetMode) => {
+      setModeState(next);
+      updateOrigin(null);
+      setCurr(null);
+      pressStartRef.current = null;
+      barRegionPressRef.current = null;
+      updateBarNear(false);
+      try {
+        localStorage.setItem(SELECTOR_MODE_KEY, next);
+      } catch {
+        // Ignore storage access errors.
+      }
+    },
+    [updateOrigin, updateBarNear],
+  );
 
   const setAction = useCallback((next: CaptureActionMode) => {
     setActionState(next);
@@ -173,8 +212,8 @@ export function RegionSelectorView() {
       },
     [backdrop?.bounds, viewport.vw, viewport.vh],
   );
-  const windows = backdrop?.windows ?? [];
-  const monitors = backdrop?.monitors ?? [];
+  const windows = useMemo(() => backdrop?.windows ?? [], [backdrop?.windows]);
+  const monitors = useMemo(() => backdrop?.monitors ?? [], [backdrop?.monitors]);
   const lastRegion = backdrop?.last_region ?? null;
 
   const rect =
@@ -250,7 +289,10 @@ export function RegionSelectorView() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Shift") setShiftHeld(true);
+      if (e.key === "Shift") {
+        shiftHeldRef.current = true;
+        setShiftHeld(true);
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         void cancelCapture();
@@ -273,6 +315,9 @@ export function RegionSelectorView() {
         const order: CaptureTargetMode[] = ["region", "window", "fullscreen"];
         const nextIdx = (order.indexOf(mode) + (e.shiftKey ? 2 : 1)) % order.length;
         setMode(order[nextIdx]);
+      } else if (e.key === " " || lower === "b") {
+        e.preventDefault();
+        toggleBarDock();
       } else if (lower === "s") {
         e.preventDefault();
         setAction(action === "scroll" ? "snap" : "scroll");
@@ -317,7 +362,10 @@ export function RegionSelectorView() {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === "Shift") setShiftHeld(false);
+      if (e.key === "Shift") {
+        shiftHeldRef.current = false;
+        setShiftHeld(false);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -337,6 +385,7 @@ export function RegionSelectorView() {
     viewport.vh,
     setMode,
     setAction,
+    toggleBarDock,
     triggerDelay,
     triggerRepeatLast,
     triggerCopyHex,
@@ -438,87 +487,217 @@ export function RegionSelectorView() {
     setBackdropReady(true);
   };
 
+  useEffect(() => {
+    const onWinMouseMove = (e: MouseEvent) => {
+      if (barMoveRef.current) {
+        const m = barMoveRef.current;
+        setBarCustomPos(
+          clampBarCustomPosition(
+            e.clientX - m.offsetX,
+            e.clientY - m.offsetY,
+            m.width,
+            m.height,
+            viewport.vw,
+            viewport.vh,
+          ),
+        );
+        return;
+      }
+
+      if (barRegionPressRef.current) {
+        const start = barRegionPressRef.current;
+        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5) {
+          barRegionPressRef.current = null;
+          suppressBarClickRef.current = true;
+          setOverBar(false);
+          updateBarNear(false);
+          updateOrigin(start);
+          setCurr({ x: e.clientX, y: e.clientY });
+          setCursor({ x: e.clientX, y: e.clientY });
+        }
+        return;
+      }
+
+      shiftHeldRef.current = e.shiftKey;
+      setShiftHeld(e.shiftKey);
+      const pt = { x: e.clientX, y: e.clientY };
+      setCursor(pt);
+
+      if (mode === "region" && originRef.current) {
+        setCurr(pt);
+        setOverBar(false);
+        updateBarNear(false);
+        return;
+      }
+
+      const barEl = barRef.current;
+      if (barEl) {
+        const br = barEl.getBoundingClientRect();
+        if (br.width > 0 && br.height > 0) {
+          const prox = classifyBarProximity(e.clientX, e.clientY, br, barNearRef.current ? 64 : 56);
+          setOverBar(prox === "inside");
+          updateBarNear(mode === "region" && prox === "near");
+          if (
+            mode === "region" &&
+            barCustomPos === null &&
+            shouldAutoFlipBar(e.clientX, e.clientY, br, barDock, viewport.vh)
+          ) {
+            setBarDock((prev) => (prev === "top" ? "bottom" : "top"));
+            setOverBar(false);
+            updateBarNear(false);
+          }
+        }
+      }
+    };
+
+    const onWinMouseUp = (e: MouseEvent) => {
+      if (barMoveRef.current) {
+        barMoveRef.current = null;
+        setDraggingBar(false);
+        return;
+      }
+      if (barRegionPressRef.current) {
+        barRegionPressRef.current = null;
+        return;
+      }
+      if (e.button !== 0 || busyRef.current) return;
+
+      if (mode === "region" && originRef.current) {
+        const lockSq = e.shiftKey || shiftHeldRef.current;
+        const finalRect = computeDragRect(
+          originRef.current,
+          { x: e.clientX, y: e.clientY },
+          lockSq,
+          viewport.vw,
+          viewport.vh,
+        );
+        if (finalRect.width < 24 || finalRect.height < 24) {
+          updateOrigin(null);
+          setCurr(null);
+          return;
+        }
+        const screenOffsetX = window.screenX || 0;
+        const screenOffsetY = window.screenY || 0;
+        executeSelection(
+          buildSelectionPayloadFromViewport(
+            finalRect,
+            bounds,
+            viewport.vw,
+            viewport.vh,
+            screenOffsetX,
+            screenOffsetY,
+          ),
+        );
+        return;
+      }
+
+      const downPt = pressStartRef.current;
+      pressStartRef.current = null;
+      if (!downPt) return;
+      if (Math.hypot(e.clientX - downPt.x, e.clientY - downPt.y) > 8) return;
+
+      const ptPhys = viewportPointToPhysical(e.clientX, e.clientY, bounds, viewport.vw, viewport.vh);
+      if (mode === "window") {
+        const targetWin = findHoveredWindow(windows, ptPhys.x, ptPhys.y);
+        if (!targetWin) return;
+        executeSelection(
+          buildSelectionPayloadFromPhysical(
+            targetWin.rect,
+            bounds,
+            viewport.vw,
+            viewport.vh,
+            targetWin.hwnd,
+          ),
+        );
+        return;
+      }
+
+      if (mode === "fullscreen") {
+        const targetMon = findHoveredMonitor(monitors, ptPhys.x, ptPhys.y);
+        if (!targetMon) return;
+        executeSelection(
+          buildSelectionPayloadFromPhysical(
+            targetMon.rect,
+            bounds,
+            viewport.vw,
+            viewport.vh,
+            null,
+          ),
+        );
+      }
+    };
+
+    window.addEventListener("mousemove", onWinMouseMove);
+    window.addEventListener("mouseup", onWinMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", onWinMouseMove);
+      window.removeEventListener("mouseup", onWinMouseUp);
+    };
+  }, [
+    mode,
+    barDock,
+    barCustomPos,
+    bounds,
+    windows,
+    monitors,
+    viewport.vw,
+    viewport.vh,
+    updateOrigin,
+    updateBarNear,
+    executeSelection,
+  ]);
+
   const handleRootMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 || busy) return;
     setOverBar(false);
+    updateBarNear(false);
+    shiftHeldRef.current = e.shiftKey;
     setShiftHeld(e.shiftKey);
     const pt = { x: e.clientX, y: e.clientY };
     setCursor(pt);
     if (mode === "region") {
-      setOrigin(pt);
+      updateOrigin(pt);
       setCurr(pt);
     } else {
       pressStartRef.current = pt;
     }
   };
 
-  const handleRootMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    setOverBar(false);
-    setShiftHeld(e.shiftKey);
-    const pt = { x: e.clientX, y: e.clientY };
-    setCursor(pt);
-    if (mode === "region" && origin) {
-      setCurr(pt);
-    }
+  const handleBarMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    suppressBarClickRef.current = false;
+    if (e.button !== 0 || busy) return;
+    if (mode !== "region") return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(".selector-grip, .selector-flip-btn")) return;
+    barRegionPressRef.current = { x: e.clientX, y: e.clientY };
   };
 
-  const handleRootMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || busy) return;
-    if (mode === "region") {
-      if (!rect || rect.width < 24 || rect.height < 24) {
-        setOrigin(null);
-        setCurr(null);
-        return;
-      }
-      const screenOffsetX = window.screenX || 0;
-      const screenOffsetY = window.screenY || 0;
-      executeSelection(
-        buildSelectionPayloadFromViewport(
-          rect,
-          bounds,
-          viewport.vw,
-          viewport.vh,
-          screenOffsetX,
-          screenOffsetY,
-        ),
-      );
-      return;
-    }
-
-    const downPt = pressStartRef.current;
-    pressStartRef.current = null;
-    if (!downPt) return;
-    if (Math.hypot(e.clientX - downPt.x, e.clientY - downPt.y) > 8) return;
-
-    const ptPhys = viewportPointToPhysical(e.clientX, e.clientY, bounds, viewport.vw, viewport.vh);
-    if (mode === "window") {
-      const targetWin = findHoveredWindow(windows, ptPhys.x, ptPhys.y);
-      if (!targetWin) return;
-      executeSelection(
-        buildSelectionPayloadFromPhysical(
-          targetWin.rect,
-          bounds,
-          viewport.vw,
-          viewport.vh,
-          targetWin.hwnd,
-        ),
-      );
-      return;
-    }
-
-    if (mode === "fullscreen") {
-      const targetMon = findHoveredMonitor(monitors, ptPhys.x, ptPhys.y);
-      if (!targetMon) return;
-      executeSelection(
-        buildSelectionPayloadFromPhysical(
-          targetMon.rect,
-          bounds,
-          viewport.vw,
-          viewport.vh,
-          null,
-        ),
-      );
-    }
+  const handleBarGripMouseDown = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (e.button !== 0 || busy || !barRef.current) return;
+    const rectNow = barRef.current.getBoundingClientRect();
+    barRegionPressRef.current = null;
+    barMoveRef.current = {
+      offsetX: e.clientX - rectNow.left,
+      offsetY: e.clientY - rectNow.top,
+      width: rectNow.width,
+      height: rectNow.height,
+    };
+    setDraggingBar(true);
+    updateBarNear(false);
+    setOverBar(true);
+    setBarCustomPos(
+      clampBarCustomPosition(
+        rectNow.left,
+        rectNow.top,
+        rectNow.width,
+        rectNow.height,
+        viewport.vw,
+        viewport.vh,
+      ),
+    );
   };
 
   const loupePos =
@@ -530,6 +709,17 @@ export function RegionSelectorView() {
   const cursorClass =
     mode === "region" ? "cursor-crosshair" : mode === "window" ? "cursor-pointer" : "cursor-default";
 
+  const barClassNames = [
+    "selector-bar",
+    barDock === "bottom" && barCustomPos === null ? "is-bottom" : "",
+    barCustomPos !== null ? "is-custom" : "",
+    barNear && !barHidden ? "is-near" : "",
+    barHidden ? "is-hidden" : "",
+    draggingBar ? "is-dragging-bar" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <div
       className={`fixed inset-0 h-screen w-screen overflow-hidden select-none ${cursorClass}`}
@@ -539,8 +729,6 @@ export function RegionSelectorView() {
         void cancelCapture();
       }}
       onMouseDown={handleRootMouseDown}
-      onMouseMove={handleRootMouseMove}
-      onMouseUp={handleRootMouseUp}
     >
       {backdrop?.image_base64 && (
         <img
@@ -651,7 +839,10 @@ export function RegionSelectorView() {
               className="selector-window-pill pointer-events-none"
               style={{
                 left: Math.max(12, Math.min(viewport.vw - 360, activeWindowVp.x)),
-                top: activeWindowVp.y < 68 ? Math.max(66, activeWindowVp.y + 10) : activeWindowVp.y - 34,
+                top:
+                  activeWindowVp.y < (barDock === "top" && barCustomPos === null ? 68 : 38)
+                    ? Math.max(barDock === "top" && barCustomPos === null ? 66 : 12, activeWindowVp.y + 10)
+                    : activeWindowVp.y - 34,
               }}
             >
               <span className="selector-window-title">{activeWindow.title}</span>
@@ -736,18 +927,38 @@ export function RegionSelectorView() {
       )}
 
       <div
-        className={`selector-bar ${barHidden ? "is-hidden" : ""}`}
+        ref={barRef}
+        className={barClassNames}
+        style={
+          barCustomPos !== null
+            ? { left: barCustomPos.x, top: barCustomPos.y, bottom: "auto" }
+            : undefined
+        }
         role="toolbar"
         aria-label="Capture selector controls"
-        onMouseDown={(e) => e.stopPropagation()}
-        onMouseMove={(e) => {
-          e.stopPropagation();
-          setOverBar(true);
+        onMouseDown={handleBarMouseDown}
+        onClickCapture={(e) => {
+          if (suppressBarClickRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            suppressBarClickRef.current = false;
+          }
         }}
-        onMouseLeave={() => setOverBar(false)}
-        onMouseUp={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
+        <button
+          type="button"
+          className="selector-grip"
+          aria-label="Drag toolbar"
+          title="Drag to move toolbar · Double-click to reset"
+          onMouseDown={handleBarGripMouseDown}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            setBarCustomPos(null);
+          }}
+        >
+          <Icon name="grip" size={14} />
+        </button>
         <div
           ref={modeSegRef}
           className="selector-seg"
@@ -888,6 +1099,16 @@ export function RegionSelectorView() {
 
         <button
           type="button"
+          className="selector-btn selector-flip-btn"
+          aria-label={barDock === "top" ? "Move toolbar to bottom" : "Move toolbar to top"}
+          title={barDock === "top" ? "Move toolbar to bottom (Space)" : "Move toolbar to top (Space)"}
+          onClick={toggleBarDock}
+        >
+          <Icon name={barDock === "top" ? "arrowDown" : "arrowUp"} size={13} />
+        </button>
+
+        <button
+          type="button"
           className="selector-btn is-close"
           aria-label="Cancel capture"
           title="Cancel capture (Esc or Right-Click)"
@@ -897,15 +1118,19 @@ export function RegionSelectorView() {
         </button>
       </div>
 
-      <div className={`selector-hint ${barHidden ? "is-hidden" : ""}`}>
+      <div
+        className={`selector-hint ${barHidden ? "is-hidden" : ""} ${
+          barDock === "bottom" && barCustomPos === null ? "is-top" : ""
+        }`}
+      >
         {mode === "region" &&
-          "Drag to select · Hold Shift for 1:1 square · Press C to copy pixel HEX · Esc to cancel"}
+          "Drag anywhere (even over bar) · Shift 1:1 · Space move bar · C copy HEX · Esc cancel"}
         {mode === "window" &&
           (activeWindow
-            ? `Click to ${action === "snap" ? "snap" : "scroll capture"} active window · 1/2/3 switch mode · Esc to cancel`
-            : "Hover an open window, or press 3 for Full Screen · Esc to cancel")}
+            ? `Click to ${action === "snap" ? "snap" : "scroll capture"} active window · 1/2/3 switch mode · Space move bar · Esc cancel`
+            : "Hover an open window, or press 3 for Full Screen · Space move bar · Esc cancel")}
         {mode === "fullscreen" &&
-          `Click monitor or press Enter to ${action === "snap" ? "snap" : "scroll capture"} · Esc to cancel`}
+          `Click monitor or press Enter to ${action === "snap" ? "snap" : "scroll capture"} · Space move bar · Esc cancel`}
       </div>
     </div>
   );

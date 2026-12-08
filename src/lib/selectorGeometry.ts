@@ -218,3 +218,62 @@ export function rgbToHex(r: number, g: number, b: number): string {
       .toUpperCase();
   return `#${hex(r)}${hex(g)}${hex(b)}`;
 }
+
+export interface BarBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export type BarDock = "top" | "bottom";
+export type BarProximity = "inside" | "near" | "far";
+
+export function classifyBarProximity(
+  px: number,
+  py: number,
+  rect: BarBounds,
+  margin = 56,
+): BarProximity {
+  if (px >= rect.left && px <= rect.right && py >= rect.top && py <= rect.bottom) {
+    return "inside";
+  }
+  if (
+    px >= rect.left - margin &&
+    px <= rect.right + margin &&
+    py >= rect.top - margin &&
+    py <= rect.bottom + margin
+  ) {
+    return "near";
+  }
+  return "far";
+}
+
+export function shouldAutoFlipBar(
+  px: number,
+  py: number,
+  rect: BarBounds,
+  dock: BarDock,
+  vh: number,
+): boolean {
+  const withinHorizontalBand = px >= rect.left - 24 && px <= rect.right + 24;
+  if (!withinHorizontalBand) return false;
+  if (dock === "top") return py <= 10;
+  return py >= vh - 10;
+}
+
+export function clampBarCustomPosition(
+  x: number,
+  y: number,
+  barW: number,
+  barH: number,
+  vw: number,
+  vh: number,
+): { x: number; y: number } {
+  const maxX = Math.max(8, vw - barW - 8);
+  const maxY = Math.max(8, vh - barH - 8);
+  return {
+    x: Math.round(Math.max(8, Math.min(maxX, x))),
+    y: Math.round(Math.max(8, Math.min(maxY, y))),
+  };
+}

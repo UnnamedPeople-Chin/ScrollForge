@@ -1269,6 +1269,14 @@ textarea:focus-visible {
 }
 
 @media (hover: hover) {
+  .selector-bar.is-near {
+    transform: translateX(-50%);
+  }
+
+  .selector-bar.is-custom.is-near {
+    transform: none;
+  }
+
   .recent-card:hover {
     border-color: var(--bd-strong);
     translate: 0 -2px;
@@ -2125,6 +2133,7 @@ textarea:focus-visible {
   top: 14px;
   left: 50%;
   transform: translateX(-50%);
+  transform-origin: center top;
   z-index: 30;
   display: inline-flex;
   align-items: center;
@@ -2136,14 +2145,76 @@ textarea:focus-visible {
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
   color: #F6FFD9;
   transition:
-    opacity 140ms var(--ease-out),
-    transform 140ms var(--ease-out);
+    opacity 150ms var(--ease-out),
+    transform 180ms var(--ease-spring);
+}
+
+.selector-bar.is-bottom {
+  top: auto;
+  bottom: 14px;
+  transform-origin: center bottom;
+}
+
+.selector-bar.is-custom {
+  transform: none;
+  transform-origin: center center;
+}
+
+.selector-bar.is-near {
+  opacity: 0.34;
+  transform: translateX(-50%) scale(0.9);
+}
+
+.selector-bar.is-custom.is-near {
+  opacity: 0.34;
+  transform: scale(0.9);
 }
 
 .selector-bar.is-hidden {
   opacity: 0;
   pointer-events: none;
   transform: translateX(-50%) translateY(-6px);
+}
+
+.selector-bar.is-bottom.is-hidden {
+  transform: translateX(-50%) translateY(6px);
+}
+
+.selector-bar.is-custom.is-hidden {
+  transform: translateY(-6px);
+}
+
+.selector-bar.is-dragging-bar {
+  transition: none;
+}
+
+.selector-grip {
+  width: 22px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  color: #6A7559;
+  cursor: grab;
+  flex: none;
+}
+
+.selector-grip:hover:not(:disabled) {
+  background: #1E2418;
+  color: #C9F31D;
+}
+
+.selector-bar.is-dragging-bar .selector-grip,
+.selector-grip:active:not(:disabled) {
+  cursor: grabbing;
+  color: #C9F31D;
+}
+
+.selector-flip-btn {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+  color: #B9C79E;
 }
 
 .selector-seg {
@@ -2392,6 +2463,11 @@ textarea:focus-visible {
   white-space: nowrap;
   pointer-events: none;
   transition: opacity 140ms var(--ease-out);
+}
+
+.selector-hint.is-top {
+  bottom: auto;
+  top: 14px;
 }
 
 .selector-hint.is-hidden {
@@ -3196,6 +3272,14 @@ textarea:focus-visible {
     scale: 1;
     filter: none;
     transition: opacity 180ms var(--ease-out);
+  }
+
+  .selector-bar.is-near {
+    transform: translateX(-50%);
+  }
+
+  .selector-bar.is-custom.is-near {
+    transform: none;
   }
 
   .recent-card:hover {
