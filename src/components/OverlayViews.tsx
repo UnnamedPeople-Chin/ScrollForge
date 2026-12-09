@@ -318,7 +318,7 @@ export function RegionSelectorView() {
       } else if (e.key === " " || lower === "b") {
         e.preventDefault();
         toggleBarDock();
-      } else if (lower === "s") {
+      } else if (lower === "s" || e.code === "KeyS") {
         e.preventDefault();
         setAction(action === "scroll" ? "snap" : "scroll");
       } else if (lower === "d") {
@@ -768,7 +768,8 @@ export function RegionSelectorView() {
                 border: "1px solid #C9F31D",
               }}
             >
-              {(dragPhysRect ?? rect).width} x {(dragPhysRect ?? rect).height} px
+              {(dragPhysRect ?? rect).width} x {(dragPhysRect ?? rect).height} px ·{" "}
+              {action === "snap" ? "Snap" : "Scroll"}
             </span>
           </div>
         ))}
@@ -1054,6 +1055,13 @@ export function RegionSelectorView() {
             <Icon name="snap" size={14} />
             <span>Snap</span>
           </button>
+          <kbd
+            className="selector-kbd selector-seg-kbd"
+            title="Press S to toggle Scroll / Snap"
+            aria-hidden="true"
+          >
+            S
+          </kbd>
         </div>
 
         <span className="selector-divider" aria-hidden="true" />
@@ -1124,13 +1132,13 @@ export function RegionSelectorView() {
         }`}
       >
         {mode === "region" &&
-          "Drag anywhere (even over bar) · Shift 1:1 · Space move bar · C copy HEX · Esc cancel"}
+          "Drag anywhere · S Scroll/Snap · Shift 1:1 · Space move bar · C copy HEX · Esc cancel"}
         {mode === "window" &&
           (activeWindow
-            ? `Click to ${action === "snap" ? "snap" : "scroll capture"} active window · 1/2/3 switch mode · Space move bar · Esc cancel`
-            : "Hover an open window, or press 3 for Full Screen · Space move bar · Esc cancel")}
+            ? `Click to ${action === "snap" ? "snap" : "scroll capture"} window · S Scroll/Snap · 1/2/3 mode · Space move bar · Esc cancel`
+            : "Hover an open window, or press 3 for Full Screen · S Scroll/Snap · Space move bar · Esc cancel")}
         {mode === "fullscreen" &&
-          `Click monitor or press Enter to ${action === "snap" ? "snap" : "scroll capture"} · Space move bar · Esc cancel`}
+          `Click monitor or Enter to ${action === "snap" ? "snap" : "scroll capture"} · S Scroll/Snap · Space move bar · Esc cancel`}
       </div>
     </div>
   );
@@ -1172,16 +1180,18 @@ export function CaptureCountdownView() {
   }, []);
 
   return (
-    <div className="countdown-pill" role="status" aria-live="polite">
-      <span className="hud-live-dot" aria-hidden="true" />
-      <span className="countdown-label mono">Capturing in {remaining}s</span>
-      <button
-        type="button"
-        className="countdown-cancel"
-        onClick={() => void cancelCapture()}
-      >
-        Cancel (Esc)
-      </button>
+    <div className="countdown-shell">
+      <div className="countdown-pill" role="status" aria-live="polite">
+        <span className="hud-live-dot" aria-hidden="true" />
+        <span className="countdown-label mono">Capturing in {remaining}s</span>
+        <button
+          type="button"
+          className="countdown-cancel"
+          onClick={() => void cancelCapture()}
+        >
+          Cancel (Esc)
+        </button>
+      </div>
     </div>
   );
 }
@@ -1211,6 +1221,7 @@ export function CaptureHudView() {
   const dirPill = useSlidingIndicator(dirSegRef, status.scroll_up ? "up" : "down", true);
 
   useEffect(() => {
+    document.documentElement.dataset.overlay = "transparent";
     void getCaptureStatus().then(setStatus).catch(() => {});
     let disposed = false;
     let unlisten: (() => void) | null = null;
@@ -1236,6 +1247,7 @@ export function CaptureHudView() {
     window.addEventListener("keydown", onKey);
     return () => {
       disposed = true;
+      delete document.documentElement.dataset.overlay;
       if (unlisten) unlisten();
       window.removeEventListener("keydown", onKey);
     };
@@ -1244,14 +1256,8 @@ export function CaptureHudView() {
   const keepUnfocused = (e: React.MouseEvent) => e.preventDefault();
 
   return (
-    <div
-      className="flex h-screen w-screen items-center justify-between gap-2 rounded-2xl px-2.5"
-      style={{
-        background: "var(--surf)",
-        border: "1px solid #C9F31D",
-        color: "var(--tx)",
-      }}
-    >
+    <div className="capture-hud-shell">
+    <div className="capture-hud-card">
       <button
         type="button"
         className={`ghost-btn ${status.auto_scroll ? "on" : ""}`}
@@ -1318,13 +1324,16 @@ export function CaptureHudView() {
 
       <i className="divider-v" aria-hidden="true" />
 
-      <span className="mono px-2 text-[11px]" style={{ color: "var(--tx2)" }}>
+      <span className="capture-hud-status mono">
         {status.reached_limit ? (
           <strong style={{ color: "#C9F31D" }}>Max length reached, press F10</strong>
+        ) : status.reached_bottom ? (
+          <strong style={{ color: "#C9F31D" }}>
+            Frames: {status.frames} · {status.scroll_up ? "Top" : "Bottom"} reached (F10)
+          </strong>
         ) : (
           <>
             Frames: {status.frames} · {status.width}x{status.height}
-            {status.reached_bottom ? " (bottom)" : ""}
           </>
         )}
       </span>
@@ -1347,6 +1356,7 @@ export function CaptureHudView() {
       >
         Esc ×2 to cancel
       </button>
+    </div>
     </div>
   );
 }

@@ -18,7 +18,8 @@ use crate::capture::{
     enumerate_capturable_windows, focus_window_hwnd, frame_diff_mae,
     get_all_monitor_work_rects_physical, get_all_monitors_physical, get_foreground_hwnd,
     get_hwnd_display_affinity, get_key_state_flags, get_monitor_work_rect_physical,
-    get_scale_for_point, get_virtual_screen_bounds, grab_physical_rgba, is_key_pressed,
+    get_scale_for_point, get_virtual_screen_bounds, grab_physical_rgba, has_scroll_progress,
+    is_key_pressed,
     send_mouse_wheel_at, set_hwnd_capture_excluded, strip_dwm_border_and_rounding,
     CaptureMonitorInfo, CaptureRegion, CaptureWindowInfo, LogicalRect, VirtualBounds,
 };
@@ -235,7 +236,39 @@ pub fn should_force_capture_before_auto_scroll(
     pending_dirty: bool,
     auto_elapsed_ms: u64,
 ) -> bool {
-    waiting_for_scroll && pending_dirty && auto_elapsed_ms >= 650
+    should_force_capture_before_auto_scroll_with_speed(
+        waiting_for_scroll,
+        pending_dirty,
+        auto_elapsed_ms,
+        "slow",
+    )
+}
+
+pub const AUTO_SCROLL_BOTTOM_IDLE_TICKS: u32 = 3;
+
+pub fn auto_scroll_idle_timeout_ms(speed: &str) -> u64 {
+    match speed {
+        "slow" => 800,
+        "fast" => 600,
+        _ => 680,
+    }
+}
+
+pub fn auto_scroll_force_capture_ms(speed: &str) -> u64 {
+    match speed {
+        "slow" => 650,
+        "fast" => 480,
+        _ => 550,
+    }
+}
+
+pub fn should_force_capture_before_auto_scroll_with_speed(
+    waiting_for_scroll: bool,
+    pending_dirty: bool,
+    auto_elapsed_ms: u64,
+    speed: &str,
+) -> bool {
+    waiting_for_scroll && pending_dirty && auto_elapsed_ms >= auto_scroll_force_capture_ms(speed)
 }
 
 /// Computes a HUD position `(x, y)` in the same coordinate space as `rect` and `primary_avail`
@@ -969,6 +1002,7 @@ async fn trigger_region_selection_inner(
     ));
     let _ = selector.show();
     apply_fullscreen_overlay_bounds(sel_hwnd, bounds);
+    focus_window_hwnd(sel_hwnd);
     let _ = selector.set_focus();
     Ok(())
 }
@@ -1016,8 +1050,8 @@ pub async fn delay_region_selection(app: AppHandle, delay_secs: u8) -> Result<()
         get_scale_for_point(ax, ay)
     };
     let work = get_monitor_work_rect_physical(ax, ay);
-    let pill_w_phys = (240.0 * scale).round().max(180.0) as i32;
-    let pill_h_phys = (44.0 * scale).round().max(36.0) as i32;
+    let pill_w_phys = (252.0 * scale).round().max(200.0) as i32;
+    let pill_h_phys = (56.0 * scale).round().max(44.0) as i32;
     let pill_x = work.x + (work.width - pill_w_phys) / 2;
     let pill_y = work.y + (16.0 * scale).round() as i32;
 
@@ -1027,6 +1061,7 @@ pub async fn delay_region_selection(app: AppHandle, delay_secs: u8) -> Result<()
         WebviewUrl::App(format!("index.html#/capture-countdown?secs={secs}").into()),
     )
     .title("ScrollForge Countdown")
+    .inner_size(252.0, 56.0)
     .decorations(false)
     .transparent(true)
     .shadow(false)
@@ -1140,6 +1175,7 @@ pub async fn perform_cancel_capture(app: AppHandle) -> Result<(), String> {
         guard.selector_windows.clear();
         guard.selector_monitors.clear();
         guard.active_region = None;
+        guard.active_target_hwnd = None;
         guard.hud_rect = None;
         guard.hud_excluded = false;
         if was_capturing {
@@ -1225,14 +1261,14 @@ async fn setup_scroll_capture_inner(
     let _ = exclude_overlay_window(&border_win, true);
     let _ = border_win.show();
 
-    let hud_w_logical = 660;
-    let hud_h_logical = 54;
-    let hud_w_phys = ((hud_w_logical as f64) * scale).round() as i32;
-    let hud_h_phys = ((hud_h_logical as f64) * scale).round() as i32;
-
     let primary_avail =
         get_monitor_work_rect_physical(phys_rect.x + phys_rect.width / 2, phys_rect.y + phys_rect.height / 2);
     let all_monitors = get_all_monitor_work_rects_physical();
+
+    let hud_w_logical = 840.0_f64;
+    let hud_h_logical = 64.0_f64;
+    let hud_w_phys = ((hud_w_logical * scale).round() as i32).min((primary_avail.width - 16).max(320));
+    let hud_h_phys = (hud_h_logical * scale).round() as i32;
 
     let (hud_x, hud_y) = place_hud(phys_rect, primary_avail, &all_monitors, hud_w_phys, hud_h_phys)
         .unwrap_or((
@@ -1253,6 +1289,7 @@ async fn setup_scroll_capture_inner(
         WebviewUrl::App("index.html#/capture-hud".into()),
     )
     .title("ScrollForge Capture HUD")
+    .inner_size(hud_w_logical, hud_h_logical)
     .decorations(false)
     .transparent(true)
     .shadow(false)
@@ -1273,7 +1310,7 @@ async fn setup_scroll_capture_inner(
     let _ = hud_win.set_position(PhysicalPosition::new(hud_x, hud_y));
     let _ = hud_win.set_size(PhysicalSize::new(
         hud_w_phys.max(200) as u32,
-        hud_h_phys.max(36) as u32,
+        hud_h_phys.max(48) as u32,
     ));
     let hud_excluded = exclude_overlay_window(&hud_win, true);
     let _ = hud_win.show();
@@ -1407,11 +1444,20 @@ async fn setup_scroll_capture_inner(
             };
 
             let diff_live = frame_diff_mae(&curr, &last_grab);
-            let force_capture = auto_flag.load(Ordering::SeqCst)
-                && should_force_capture_before_auto_scroll(
+            let auto_enabled = auto_flag.load(Ordering::SeqCst);
+            let speed = if auto_enabled {
+                let state_ref = app_handle.state::<AppState>();
+                let guard = lock_state(&state_ref);
+                guard.settings.auto_scroll_speed.clone()
+            } else {
+                String::new()
+            };
+            let force_capture = auto_enabled
+                && should_force_capture_before_auto_scroll_with_speed(
                     waiting_for_scroll,
                     pending_dirty,
                     last_auto_tick.elapsed().as_millis() as u64,
+                    &speed,
                 );
             if diff_live > 1.8 && !force_capture {
                 pending_dirty = true;
@@ -1428,7 +1474,13 @@ async fn setup_scroll_capture_inner(
                     let is_new = guard
                         .raw_frames
                         .last()
-                        .map(|prev| frame_diff_mae(&curr, prev) > 1.8)
+                        .map(|prev| {
+                            if auto_enabled {
+                                has_scroll_progress(prev, &curr)
+                            } else {
+                                frame_diff_mae(&curr, prev) > 1.8
+                            }
+                        })
                         .unwrap_or(true);
                     if is_new {
                         guard.raw_frames.push(curr);
@@ -1460,24 +1512,30 @@ async fn setup_scroll_capture_inner(
             }
 
             if auto_flag.load(Ordering::SeqCst) {
-                let speed = {
-                    let state_ref = app_handle.state::<AppState>();
-                    let guard = lock_state(&state_ref);
-                    guard.settings.auto_scroll_speed.clone()
-                };
                 let (tick_ms, _) = auto_scroll_profile(&speed);
                 let ready_after_append =
                     !waiting_for_scroll && last_auto_tick.elapsed() >= Duration::from_millis(tick_ms);
+                let idle_ms = auto_scroll_idle_timeout_ms(&speed);
                 let idle_timeout =
-                    waiting_for_scroll && last_auto_tick.elapsed() >= Duration::from_millis(800);
+                    waiting_for_scroll && last_auto_tick.elapsed() >= Duration::from_millis(idle_ms);
 
                 if idle_timeout {
-                    if diff_live < 1.0 {
+                    let still_unscrolled = {
+                        let state_ref = app_handle.state::<AppState>();
+                        let guard = lock_state(&state_ref);
+                        guard
+                            .raw_frames
+                            .last()
+                            .map(|prev| !has_scroll_progress(prev, &last_grab))
+                            .unwrap_or(diff_live < 1.8)
+                    };
+                    if still_unscrolled {
                         auto_idle_ticks += 1;
                     }
                     waiting_for_scroll = false;
-                    if auto_idle_ticks >= 6 {
+                    if auto_idle_ticks >= AUTO_SCROLL_BOTTOM_IDLE_TICKS {
                         auto_flag.store(false, Ordering::SeqCst);
+                        auto_idle_ticks = 0;
                         let count = {
                             let state_ref = app_handle.state::<AppState>();
                             let guard = lock_state(&state_ref);
@@ -1550,6 +1608,7 @@ pub async fn start_scroll_capture(
         let state = app.state::<AppState>();
         let mut guard = lock_state(&state);
         guard.last_capture_region = Some(phys_rect);
+        guard.active_target_hwnd = selection.target_hwnd;
         guard.backdrop_rgba = None;
         guard.selector_windows.clear();
         guard.selector_monitors.clear();
@@ -1567,6 +1626,15 @@ pub async fn start_scroll_capture(
     dwm_flush();
     tokio_sleep_ms(110).await;
     dwm_flush();
+
+    if selection.target_hwnd.is_none() {
+        let fg = get_foreground_hwnd();
+        if fg != 0 {
+            let state = app.state::<AppState>();
+            let mut guard = lock_state(&state);
+            guard.active_target_hwnd = Some(fg);
+        }
+    }
 
     if let Err(err) = setup_scroll_capture_inner(&app, phys_rect, logical_rect, scale).await {
         let _ = perform_cancel_capture(app.clone()).await;
@@ -1670,7 +1738,14 @@ pub fn set_auto_scroll(
         reached_bottom: false,
         reached_limit: false,
     };
+    let target_hwnd = guard.active_target_hwnd;
+    drop(guard);
     let _ = app.emit("capture-progress", payload.clone());
+    if enabled {
+        if let Some(hwnd) = target_hwnd {
+            focus_window_hwnd(hwnd);
+        }
+    }
     Ok(payload)
 }
 
@@ -1797,6 +1872,7 @@ fn record_and_emit_capture(
         guard.latest_capture = Some(payload.clone());
         guard.phase = CapturePhase::Idle;
         guard.active_region = None;
+        guard.active_target_hwnd = None;
         guard.hud_rect = None;
         guard.hud_excluded = false;
         guard.main_was_visible = false;
@@ -1891,6 +1967,7 @@ fn reset_after_finish(app: &AppHandle) {
     let mut guard = lock_state(&state);
     guard.phase = CapturePhase::Idle;
     guard.active_region = None;
+    guard.active_target_hwnd = None;
     guard.hud_rect = None;
     guard.hud_excluded = false;
     guard.main_was_visible = false;
@@ -2616,6 +2693,26 @@ mod tests {
         assert!(!should_force_capture_before_auto_scroll(true, false, 900));
         assert!(!should_force_capture_before_auto_scroll(true, true, 500));
         assert!(should_force_capture_before_auto_scroll(true, true, 650));
+    }
+
+    #[test]
+    fn auto_scroll_timing_stops_before_forcing_duplicate_frames() {
+        for speed in ["slow", "normal", "fast"] {
+            assert!(auto_scroll_force_capture_ms(speed) < auto_scroll_idle_timeout_ms(speed));
+            assert!(!should_force_capture_before_auto_scroll_with_speed(
+                true,
+                true,
+                auto_scroll_force_capture_ms(speed) - 1,
+                speed
+            ));
+            assert!(should_force_capture_before_auto_scroll_with_speed(
+                true,
+                true,
+                auto_scroll_force_capture_ms(speed),
+                speed
+            ));
+        }
+        assert_eq!(AUTO_SCROLL_BOTTOM_IDLE_TICKS, 3);
     }
 
     #[test]

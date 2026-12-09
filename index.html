@@ -9,6 +9,7 @@
       if (
         location.hash === "#/region-border" ||
         location.hash === "#/capture-hud" ||
+        location.hash.indexOf("#/capture-countdown") === 0 ||
         location.hash === "#/tray-menu"
       ) {
         document.documentElement.dataset.overlay = "transparent";

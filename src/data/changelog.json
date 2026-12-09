@@ -1,5 +1,29 @@
 [
   {
+    "version": "0.5.10",
+    "date": "2026-12-10",
+    "title": "Auto-Stop at Scroll End, Window Header Stitch Fix & Visible Snap Shortcut",
+    "summary": "Auto-scroll now stops promptly at the bottom or top even with animated stickers or carets, window captures no longer duplicate headers on focus change, and the S shortcut for Scroll/Snap is now clearly visible.",
+    "changes": [
+      {
+        "kind": "fixed",
+        "text": "Fixed Capture HUD buttons wrapping onto two lines and bottom border clipping on scaled Windows displays."
+      },
+      {
+        "kind": "fixed",
+        "text": "Fixed duplicate window headers and seam gaps when a captured window's titlebar dims on focus change during short or 2-frame auto-scroll captures."
+      },
+      {
+        "kind": "improved",
+        "text": "Auto-scroll now detects true vertical scroll progress, ignores localized stickers, hover effects, or blinking carets at the end of a page, and turns off automatically in about 2 seconds with a clear Bottom/Top reached indicator."
+      },
+      {
+        "kind": "improved",
+        "text": "Added a visible S keycap badge on the Scroll/Snap toggle, updated capture overlay hints, and added live Scroll/Snap feedback on the region drag badge so you can switch modes with S even mid-drag."
+      }
+    ]
+  },
+  {
     "version": "0.5.9",
     "date": "2026-12-06",
     "title": "Smart Dodging Capture Toolbar & Drag-Through Selection",

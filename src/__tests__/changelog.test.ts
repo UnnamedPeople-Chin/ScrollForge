@@ -53,11 +53,11 @@ describe("changelog helpers", () => {
   });
 
   it("collects release notes for single-step and multi-version upgrades", () => {
-    const single = getChangesSince("0.5.9", "0.5.8");
-    expect(single.map((r) => r.version)).toEqual(["0.5.9"]);
+    const single = getChangesSince("0.5.10", "0.5.9");
+    expect(single.map((r) => r.version)).toEqual(["0.5.10"]);
 
-    const multi = getChangesSince("0.5.9", "0.5.6");
-    expect(multi.map((r) => r.version)).toEqual(["0.5.9", "0.5.8", "0.5.7"]);
+    const multi = getChangesSince("0.5.10", "0.5.6");
+    expect(multi.map((r) => r.version)).toEqual(["0.5.10", "0.5.9", "0.5.8", "0.5.7"]);
 
     const fallback = getChangesSince("9.9.9", null);
     expect(fallback.map((r) => r.version)).toEqual([CHANGELOG_RELEASES[0].version]);
@@ -68,7 +68,7 @@ describe("changelog helpers", () => {
     expect(readPriorInstallMarker()).toBe(false);
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.9",
+        currentVersion: "0.5.10",
         hadPriorInstall: false,
       }),
     ).toEqual({
@@ -82,7 +82,7 @@ describe("changelog helpers", () => {
     expect(readPriorInstallMarker()).toBe(true);
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.9",
+        currentVersion: "0.5.10",
         hadPriorInstall: true,
       }),
     ).toEqual({
@@ -95,7 +95,7 @@ describe("changelog helpers", () => {
     localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.8");
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.9",
+        currentVersion: "0.5.10",
         hadPriorInstall: true,
       }),
     ).toEqual({
@@ -109,7 +109,7 @@ describe("changelog helpers", () => {
     expect(localStorage.getItem(JUST_UPDATED_FROM_KEY)).toBe("0.5.7");
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.9",
+        currentVersion: "0.5.10",
         hadPriorInstall: true,
       }),
     ).toEqual({
@@ -119,11 +119,11 @@ describe("changelog helpers", () => {
     });
 
     // After marking seen, subsequent launches stay quiet and clear pending flag.
-    markVersionSeen("0.5.9");
+    markVersionSeen("0.5.10");
     expect(localStorage.getItem(JUST_UPDATED_FROM_KEY)).toBeNull();
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.9",
+        currentVersion: "0.5.10",
         hadPriorInstall: true,
       }),
     ).toEqual({

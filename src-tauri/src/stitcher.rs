@@ -449,25 +449,8 @@ impl ScrollStitcher {
             let prev = &pair[0];
             let curr = &pair[1];
 
-            let mut same_top = 0u32;
-            for y in 0..max_trim {
-                if row_rgb_mae(prev, y, curr, y, 0, match_w) <= 2.5 {
-                    same_top += 1;
-                } else {
-                    break;
-                }
-            }
-
-            let mut same_bot = 0u32;
-            for offset in 1..=max_trim {
-                let py = prev.height() - offset;
-                let cy = curr.height() - offset;
-                if row_rgb_mae(prev, py, curr, cy, 0, match_w) <= 2.5 {
-                    same_bot += 1;
-                } else {
-                    break;
-                }
-            }
+            let same_top = measure_static_top(prev, curr, max_trim, match_w);
+            let same_bot = measure_static_bottom(prev, curr, max_trim, match_w);
 
             // Skip zero-scroll pairs (top and bottom 30% both unchanged, e.g. local hover/caret).
             if same_top == max_trim && same_bot == max_trim {
@@ -875,6 +858,91 @@ impl ScrollStitcher {
         }
         false
     }
+}
+
+/// Counts leading rows that are identical between two frames, bridging one narrow dimmed band
+/// (e.g. a window titlebar that dims when focus moves to the capture HUD) above a textured static band.
+fn measure_static_top(prev: &RgbaImage, curr: &RgbaImage, max_trim: u32, match_w: u32) -> u32 {
+    let mut same_top = 0u32;
+    while same_top < max_trim && row_rgb_mae(prev, same_top, curr, same_top, 0, match_w) <= 2.5 {
+        same_top += 1;
+    }
+
+    let max_gap_start = 64u32.min(max_trim / 2);
+    let max_gap_len = 56u32.min(max_trim / 2);
+    let min_static_band = 24u32;
+
+    if same_top <= max_gap_start && same_top + min_static_band < max_trim {
+        let mut gap_end = same_top;
+        while gap_end < max_trim
+            && gap_end - same_top < max_gap_len
+            && row_rgb_mae(prev, gap_end, curr, gap_end, 0, match_w) > 2.5
+        {
+            gap_end += 1;
+        }
+        if gap_end > same_top && gap_end < max_trim {
+            let mut band_end = gap_end;
+            while band_end < max_trim
+                && row_rgb_mae(prev, band_end, curr, band_end, 0, match_w) <= 2.5
+            {
+                band_end += 1;
+            }
+            let right_x = match_w / 2;
+            let right_w = match_w.saturating_sub(right_x);
+            if band_end - gap_end >= min_static_band
+                && region_rgb_stddev(curr, gap_end, band_end, 0, match_w) > 2.5
+                && (right_w == 0 || region_rgb_stddev(curr, gap_end, band_end, right_x, right_w) > 2.5)
+            {
+                same_top = band_end;
+            }
+        }
+    }
+    same_top
+}
+
+/// Counts trailing rows identical between two frames, bridging one narrow blinking-caret band
+/// that sits just above a textured static footer.
+fn measure_static_bottom(prev: &RgbaImage, curr: &RgbaImage, max_trim: u32, match_w: u32) -> u32 {
+    let row_same = |offset: u32| -> bool {
+        row_rgb_mae(
+            prev,
+            prev.height() - offset,
+            curr,
+            curr.height() - offset,
+            0,
+            match_w,
+        ) <= 2.5
+    };
+
+    let mut same_bot = 0u32;
+    while same_bot < max_trim && row_same(same_bot + 1) {
+        same_bot += 1;
+    }
+
+    let max_footer = 48u32.min(max_trim / 2);
+    let max_gap = 24u32.min(max_trim / 2);
+    if same_bot <= max_footer && same_bot + 12 < max_trim {
+        let mut gap_len = 0u32;
+        while same_bot + gap_len < max_trim && gap_len < max_gap && !row_same(same_bot + gap_len + 1)
+        {
+            gap_len += 1;
+        }
+        if gap_len > 0 && same_bot + gap_len < max_trim {
+            let band_start = same_bot + gap_len;
+            let mut band_len = 0u32;
+            while band_start + band_len < max_trim && row_same(band_start + band_len + 1) {
+                band_len += 1;
+            }
+            if band_len >= 12 {
+                let y0 = curr.height() - (band_start + band_len);
+                let y1 = curr.height() - band_start;
+                if region_rgb_stddev(curr, y0, y1, 0, match_w) > 2.5 {
+                    same_bot = band_start + band_len;
+                }
+            }
+        }
+    }
+    same_bot
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2007,6 +2075,99 @@ mod tests {
             "expected ~1660px, got h={}, seams={:?}",
             res.image.height(),
             res.seam_ys
+        );
+    }
+
+    fn textured_band(w: u32, h: u32, base: [u8; 4], accent: [u8; 4]) -> RgbaImage {
+        let mut img = RgbaImage::from_pixel(w, h, Rgba(base));
+        let mut y = 4u32;
+        let mut i = 0u32;
+        while y + 6 < h {
+            let bw = 60 + (i * 53) % w.saturating_sub(120).max(1);
+            fill_rect(&mut img, 16, y, 16 + bw, y + 6, accent);
+            let rx = w / 2 + 10;
+            fill_rect(&mut img, rx, y + 1, rx + 40 + (i * 17) % 80, y + 5, accent);
+            y += 10;
+            i += 1;
+        }
+        img
+    }
+
+    #[test]
+    fn bridges_focus_dimmed_titlebar_in_two_frame_split_pane_window() {
+        let w = 640u32;
+        let side_w = 200u32;
+        let vp_h = 368u32;
+        let header_for = |titlebar: [u8; 4]| -> RgbaImage {
+            let mut hdr = RgbaImage::from_pixel(w, 72, Rgba([30, 30, 34, 255]));
+            let mut y = 16u32;
+            let mut i = 0u32;
+            while y + 6 < 72 {
+                fill_rect(&mut hdr, 20, y, 120 + (i * 41) % 200, y + 6, [120, 200, 40, 255]);
+                fill_rect(&mut hdr, w / 2 + 20, y, w / 2 + 80 + (i * 29) % 120, y + 6, [90, 130, 200, 255]);
+                y += 10;
+                i += 1;
+            }
+            fill_rect(&mut hdr, 0, 6, w, 13, titlebar);
+            hdr
+        };
+        let sidebar = textured_band(side_w, vp_h, [28, 32, 40, 255], [210, 220, 235, 255]);
+        let pane = make_long_document(w - side_w, 900);
+        let footer = textured_band(w, 40, [36, 38, 44, 255], [200, 205, 215, 255]);
+
+        let compose = |off: u32, titlebar: [u8; 4]| -> RgbaImage {
+            let mut body = RgbaImage::new(w, vp_h);
+            for r in 0..vp_h {
+                for x in 0..side_w {
+                    body.put_pixel(x, r, *sidebar.get_pixel(x, r));
+                }
+                for x in side_w..w {
+                    body.put_pixel(x, r, *pane.get_pixel(x - side_w, off + r));
+                }
+            }
+            vstack_images(&[&header_for(titlebar), &body, &footer])
+        };
+
+        let frames = vec![compose(0, [44, 44, 48, 255]), compose(140, [34, 34, 38, 255])];
+        let res = ScrollStitcher::default().stitch(&frames).expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert!(
+            (res.image.height() as i32 - 620).abs() <= 4,
+            "expected ~620px without duplicated header, got h={}",
+            res.image.height()
+        );
+    }
+
+    #[test]
+    fn bridges_full_accent_titlebar_dim_without_false_positive_on_plain_scroll() {
+        let body = make_long_document(420, 900);
+        let toolbar = textured_band(420, 44, [26, 28, 34, 255], [190, 200, 215, 255]);
+        let bar_a = RgbaImage::from_pixel(420, 28, Rgba([48, 50, 56, 255]));
+        let bar_b = RgbaImage::from_pixel(420, 28, Rgba([30, 32, 38, 255]));
+        let compose = |start_y: u32, bar: &RgbaImage| -> RgbaImage {
+            let vp = crop_rows(&body, start_y, start_y + 240);
+            vstack_images(&[bar, &toolbar, &vp])
+        };
+        let res = ScrollStitcher::default()
+            .stitch(&[compose(0, &bar_a), compose(140, &bar_b)])
+            .expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert!(
+            (res.image.height() as i32 - 452).abs() <= 4,
+            "expected ~452px, got h={}",
+            res.image.height()
+        );
+
+        let blank = RgbaImage::from_pixel(400, 30, Rgba([245, 245, 245, 255]));
+        let page = vstack_images(&[&blank, &make_long_document(400, 900)]);
+        let plain = ScrollStitcher::default()
+            .stitch(&[crop_rows(&page, 0, 260), crop_rows(&page, 140, 400)])
+            .expect("stitch plain");
+        assert!(plain.gaps.is_empty(), "gaps={:?}", plain.gaps);
+        assert!(
+            (plain.image.height() as i32 - 400).abs() <= 4,
+            "plain page must keep full height, got h={}",
+            plain.image.height()
         );
     }
 }

@@ -110,6 +110,65 @@ pub fn frame_diff_mae(a: &RgbaImage, b: &RgbaImage) -> f32 {
     }
 }
 
+/// True vertical scroll progress between two same-size frames. Ignores localized motion such as
+/// a blinking caret, a dimmed titlebar, or an animated sticker, which change few active rows.
+pub fn has_scroll_progress(prev: &RgbaImage, curr: &RgbaImage) -> bool {
+    if prev.dimensions() != curr.dimensions() {
+        return true;
+    }
+    let w = curr.width() as usize;
+    let h = curr.height() as usize;
+    let ar = prev.as_raw();
+    let br = curr.as_raw();
+    let stride = w * 4;
+    let mut total_sum = 0u64;
+    let mut total_count = 0u64;
+    let mut active_rows = 0u32;
+    let mut changed_rows = 0u32;
+    let mut y = 0usize;
+    while y < h {
+        let ro = y * stride;
+        let (mut sa, mut qa, mut sb, mut qb, mut diff, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        let mut x = 0usize;
+        while x < w {
+            let p = ro + x * 4;
+            for c in 0..3 {
+                let a = ar[p + c] as u64;
+                let b = br[p + c] as u64;
+                sa += a;
+                qa += a * a;
+                sb += b;
+                qb += b * b;
+                diff += a.abs_diff(b);
+                n += 1;
+            }
+            x += 4;
+        }
+        total_sum += diff;
+        total_count += n;
+        if n > 0 {
+            let active = n * qa - sa * sa > 4 * n * n || n * qb - sb * sb > 4 * n * n;
+            if active {
+                active_rows += 1;
+                if (diff as f32) / (n as f32) > 3.0 {
+                    changed_rows += 1;
+                }
+            }
+        }
+        y += 4;
+    }
+    if total_count == 0 {
+        return false;
+    }
+    if (total_sum as f32) / (total_count as f32) <= 1.8 {
+        return false;
+    }
+    if active_rows >= 8 && (changed_rows as f32) / (active_rows as f32) < 0.24 {
+        return false;
+    }
+    true
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -1108,5 +1167,70 @@ mod tests {
             Some(202)
         );
         assert_eq!(hit_test_window(&windows, 1500, 900), None);
+    }
+
+    #[test]
+    fn has_scroll_progress_detects_real_scroll_and_rejects_local_bottom_motion() {
+        fn noise(w: u32, h: u32, off: u32) -> RgbaImage {
+            let mut img = RgbaImage::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    let v = ((x / 5).wrapping_mul(73856093) ^ ((y + off) / 3).wrapping_mul(19349663))
+                        .wrapping_mul(2654435761);
+                    img.put_pixel(
+                        x,
+                        y,
+                        Rgba([(v >> 8) as u8, (v >> 16) as u8, (v >> 24) as u8, 255]),
+                    );
+                }
+            }
+            img
+        }
+        fn fill(img: &mut RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32, c: [u8; 4]) {
+            for y in y0..y1.min(img.height()) {
+                for x in x0..x1.min(img.width()) {
+                    img.put_pixel(x, y, Rgba(c));
+                }
+            }
+        }
+
+        let base = noise(400, 400, 0);
+        assert!(!has_scroll_progress(&base, &base.clone()), "identical frame");
+
+        let mut caret = base.clone();
+        fill(&mut caret, 120, 300, 123, 324, [255, 255, 255, 255]);
+        assert!(!has_scroll_progress(&base, &caret), "blinking caret");
+
+        let mut dim = base.clone();
+        for y in 0..32 {
+            for x in 0..400 {
+                let p = dim.get_pixel_mut(x, y);
+                p.0[0] = p.0[0].saturating_sub(10);
+                p.0[1] = p.0[1].saturating_sub(10);
+                p.0[2] = p.0[2].saturating_sub(10);
+            }
+        }
+        assert!(!has_scroll_progress(&base, &dim), "dimmed titlebar");
+
+        let mut sticker = base.clone();
+        for y in 240..320 {
+            for x in 200..280 {
+                let p = sticker.get_pixel_mut(x, y);
+                p.0[0] = 255 - p.0[0];
+                p.0[1] = 255 - p.0[1];
+                p.0[2] = 255 - p.0[2];
+            }
+        }
+        assert!(!has_scroll_progress(&base, &sticker), "animated sticker");
+
+        assert!(has_scroll_progress(&base, &noise(400, 400, 60)), "real scroll");
+
+        let sparse = |shift: u32| -> RgbaImage {
+            let mut img = RgbaImage::from_pixel(300, 300, Rgba([245, 245, 245, 255]));
+            fill(&mut img, 40, 100 + shift, 240, 112 + shift, [20, 20, 20, 255]);
+            fill(&mut img, 40, 180 + shift, 240, 192 + shift, [20, 20, 20, 255]);
+            img
+        };
+        assert!(has_scroll_progress(&sparse(0), &sparse(40)), "sparse page scroll");
     }
 }

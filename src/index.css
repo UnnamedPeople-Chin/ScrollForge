@@ -2290,6 +2290,15 @@ textarea:focus-visible {
   flex: none;
 }
 
+.selector-seg-kbd {
+  margin: 0 5px 0 3px;
+  border-color: rgba(201, 243, 29, 0.36);
+  background: rgba(201, 243, 29, 0.08);
+  color: #C9F31D;
+  opacity: 0.92;
+  flex: none;
+}
+
 .selector-btn {
   height: 28px;
   padding: 0 9px;
@@ -2474,18 +2483,29 @@ textarea:focus-visible {
   opacity: 0;
 }
 
+.countdown-shell {
+  width: 100%;
+  height: 100%;
+  padding: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+}
+
 .countdown-pill {
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 42px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 0 12px;
-  border-radius: 22px;
+  border-radius: 21px;
   background: rgba(14, 18, 11, 0.96);
   border: 1px solid #C9F31D;
   color: #F6FFD9;
+  white-space: nowrap;
 }
 
 .countdown-label {
@@ -2510,6 +2530,65 @@ textarea:focus-visible {
   background: #2D1214;
   border-color: #FF8F82;
   color: #FF8F82;
+}
+
+.capture-hud-shell {
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+}
+
+.capture-hud-card {
+  width: 100%;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 14px;
+  background: var(--surf);
+  border: 1px solid #C9F31D;
+  color: var(--tx);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
+  overflow: hidden;
+}
+
+.capture-hud-card .ghost-btn,
+.capture-hud-card .cta-btn,
+.capture-hud-card .opt-btn {
+  white-space: nowrap;
+  flex: none;
+}
+
+.capture-hud-card .ghost-btn {
+  padding: 0 9px;
+}
+
+.capture-hud-card .cta-btn {
+  padding: 0 12px;
+}
+
+.capture-hud-card .opt-btn {
+  padding: 0 9px;
+}
+
+.capture-hud-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 6px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--tx2);
+  font-variant-numeric: tabular-nums;
 }
 
 .collapsible-inner {

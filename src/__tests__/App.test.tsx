@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import { CaptureCountdownView, RegionSelectorView } from "../components/OverlayViews";
+import { CaptureCountdownView, CaptureHudView, RegionSelectorView } from "../components/OverlayViews";
 import { ToastStack } from "../components/Toast";
 import { TrayMenuView } from "../components/TrayMenuView";
 import { LAST_SEEN_VERSION_KEY } from "../lib/changelog";
@@ -402,21 +402,21 @@ describe("ScrollForge Studio App", () => {
   });
 
   it("auto-opens What's New dialog once after an update and toggles earlier releases", async () => {
-    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.8");
+    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.9");
     render(<App />);
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(screen.getByText("Updated from v0.5.8")).toBeInTheDocument();
+    expect(screen.getByText("Updated from v0.5.9")).toBeInTheDocument();
     expect(
-      screen.getByText("Smart Dodging Capture Toolbar & Drag-Through Selection"),
+      screen.getByText("Auto-Stop at Scroll End, Window Header Stitch Fix & Visible Snap Shortcut"),
     ).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.9");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.10");
 
     const toggleBtn = screen.getByRole("button", { name: /Show earlier releases/i });
     fireEvent.click(toggleBtn);
     expect(
-      screen.getByText("Borderless Fullscreen Overlay & Smart Capture Modes"),
+      screen.getByText("Smart Dodging Capture Toolbar & Drag-Through Selection"),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Got it/i }));
@@ -431,7 +431,7 @@ describe("ScrollForge Studio App", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.9");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.10");
   });
 
   it("renders RegionSelectorView with target modes, scroll/snap switch, and keyboard switching", async () => {
@@ -468,6 +468,12 @@ describe("ScrollForge Studio App", () => {
       expect(scrollRadio).toHaveAttribute("aria-checked", "true");
       expect(await screen.findByRole("button", { name: /Last/i })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /3s/i })).toBeInTheDocument();
+
+      expect(document.querySelector(".selector-seg-kbd")).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: "s" });
+      expect(snapRadio).toHaveAttribute("aria-checked", "true");
+      fireEvent.keyDown(window, { key: "Unidentified", code: "KeyS" });
+      expect(scrollRadio).toHaveAttribute("aria-checked", "true");
 
       fireEvent.click(windowRadio);
       expect(windowRadio).toHaveAttribute("aria-checked", "true");
@@ -550,6 +556,51 @@ describe("ScrollForge Studio App", () => {
     } finally {
       scrollSpy.mockRestore();
       backdropSpy.mockRestore();
+    }
+  });
+
+  it("shows live Scroll/Snap label on the drag badge when pressing S mid-drag", async () => {
+    const backdropSpy = vi.spyOn(tauriApi, "getSelectorBackdrop").mockResolvedValueOnce({
+      image_base64: "",
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      windows: [],
+      monitors: [],
+      last_region: null,
+    });
+    try {
+      const { container } = render(<RegionSelectorView />);
+      await screen.findByRole("toolbar", { name: "Capture selector controls" });
+      fireEvent.mouseDown(container.firstChild as Element, { button: 0, clientX: 100, clientY: 300 });
+      fireEvent.mouseMove(window, { clientX: 400, clientY: 500 });
+      expect(screen.getByText(/\d+ x \d+ px \u00b7 Scroll/)).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: "s" });
+      expect(screen.getByText(/\d+ x \d+ px \u00b7 Snap/)).toBeInTheDocument();
+    } finally {
+      backdropSpy.mockRestore();
+    }
+  });
+
+  it("shows Bottom or Top reached indicator in CaptureHudView after auto-stop", async () => {
+    const base = {
+      frames: 4,
+      width: 900,
+      height: 700,
+      auto_scroll: false,
+      reached_bottom: true,
+      reached_limit: false,
+    };
+    const spy = vi
+      .spyOn(tauriApi, "getCaptureStatus")
+      .mockResolvedValueOnce({ ...base, scroll_up: false })
+      .mockResolvedValueOnce({ ...base, scroll_up: true });
+    try {
+      const first = render(<CaptureHudView />);
+      expect(await screen.findByText(/Frames: 4 \u00b7 Bottom reached \(F10\)/)).toBeInTheDocument();
+      first.unmount();
+      render(<CaptureHudView />);
+      expect(await screen.findByText(/Frames: 4 \u00b7 Top reached \(F10\)/)).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
     }
   });
 
