@@ -74,6 +74,9 @@ pub struct SessionState {
     pub tray_menu_direction: &'static str,
     pub tray_update_version: Option<String>,
     pub tray_update_ready: bool,
+    pub main_show_seq: u64,
+    pub main_surface_dirty: bool,
+    pub main_unfocused_at: Option<Instant>,
 }
 
 impl SessionState {
@@ -113,6 +116,9 @@ impl SessionState {
             tray_menu_direction: "up",
             tray_update_version: None,
             tray_update_ready: false,
+            main_show_seq: 0,
+            main_surface_dirty: true,
+            main_unfocused_at: None,
         }
     }
 }

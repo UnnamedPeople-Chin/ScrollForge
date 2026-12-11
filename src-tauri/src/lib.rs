@@ -39,6 +39,8 @@ pub fn run() {
                 loaded.clone(),
             ))));
 
+            commands::apply_main_window_background(app.handle(), &loaded.theme);
+
             let mut tray_builder = TrayIconBuilder::with_id("scrollforge-tray")
                 .show_menu_on_left_click(false)
                 .show_menu_on_right_click(false)
@@ -156,9 +158,22 @@ pub fn run() {
         .on_window_event(|window, event| {
             let label = window.label();
             if label == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = window.hide();
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        commands::hide_main_window(window.app_handle());
+                    }
+                    WindowEvent::Resized(size) => {
+                        if size.width == 0 || size.height == 0 {
+                            commands::on_main_window_minimized(window.app_handle());
+                        } else {
+                            commands::on_main_window_resized_nonempty(window.app_handle());
+                        }
+                    }
+                    WindowEvent::Focused(focused) => {
+                        commands::on_main_window_focus_changed(window.app_handle(), *focused);
+                    }
+                    _ => {}
                 }
             } else if label == "tray-menu" {
                 match event {
@@ -194,6 +209,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::update_settings,
+            commands::show_main_studio,
             commands::begin_region_selection,
             commands::delay_region_selection,
             commands::get_selector_backdrop,

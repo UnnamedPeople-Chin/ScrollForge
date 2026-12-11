@@ -1,5 +1,25 @@
 [
   {
+    "version": "0.5.11",
+    "date": "2026-12-11",
+    "title": "Blank White Window Fix & WebView2 Surface Recovery",
+    "summary": "Fixed the intermittent solid white screen when reopening or restoring the Studio window from the system tray, taskbar, or after idle periods on Windows.",
+    "changes": [
+      {
+        "kind": "fixed",
+        "text": "Fixed the Studio window turning solid white when restored while maximized, reopened from the tray, or returning after idle/sleep by syncing WebView2 visibility, notifying parent window metrics, and nudging WebView2 bounds without un-maximizing the window."
+      },
+      {
+        "kind": "fixed",
+        "text": "Removed unnecessary Win32 display-affinity toggling on the main Studio window during capture start so DWM never invalidates the WebView2 composition surface."
+      },
+      {
+        "kind": "improved",
+        "text": "Configured native dark/light backing colors on the main window and HTML root to eliminate white flashes during startup and theme transitions, plus added a UI recovery boundary."
+      }
+    ]
+  },
+  {
     "version": "0.5.10",
     "date": "2026-12-10",
     "title": "Auto-Stop at Scroll End, Window Header Stitch Fix & Visible Snap Shortcut",

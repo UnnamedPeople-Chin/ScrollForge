@@ -9,8 +9,8 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, State, Webview, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 
 use crate::capture::{
@@ -19,9 +19,9 @@ use crate::capture::{
     get_all_monitor_work_rects_physical, get_all_monitors_physical, get_foreground_hwnd,
     get_hwnd_display_affinity, get_key_state_flags, get_monitor_work_rect_physical,
     get_scale_for_point, get_virtual_screen_bounds, grab_physical_rgba, has_scroll_progress,
-    is_key_pressed,
-    send_mouse_wheel_at, set_hwnd_capture_excluded, strip_dwm_border_and_rounding,
-    CaptureMonitorInfo, CaptureRegion, CaptureWindowInfo, LogicalRect, VirtualBounds,
+    is_key_pressed, redraw_window_hwnd, send_mouse_wheel_at, set_hwnd_capture_excluded,
+    strip_dwm_border_and_rounding, CaptureMonitorInfo, CaptureRegion, CaptureWindowInfo,
+    LogicalRect, VirtualBounds,
 };
 use crate::exporter::{
     copy_files_to_clipboard, copy_png_to_clipboard, copy_text_to_clipboard as clipboard_set_text,
@@ -655,13 +655,199 @@ pub fn close_overlay_windows(app: &AppHandle) {
     hide_tray_menu_immediate(app);
 }
 
+pub const MAIN_IDLE_REFRESH_MS: u64 = 30_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainSurfaceRefresh {
+    None,
+    GentleBounds,
+    FullVisibilityAndBounds,
+}
+
+pub fn studio_background_color(theme: &str) -> tauri::window::Color {
+    if theme.eq_ignore_ascii_case("light") {
+        tauri::window::Color(0xEE, 0xF3, 0xE2, 0xFF)
+    } else {
+        tauri::window::Color(0x0B, 0x0B, 0x0B, 0xFF)
+    }
+}
+
+pub fn compute_webview_nudge_sizes(width: u32, height: u32) -> Option<((u32, u32), (u32, u32))> {
+    if width <= 2 || height <= 2 {
+        return None;
+    }
+    Some(((width - 1, height), (width, height)))
+}
+
+pub fn main_focus_refresh_action(
+    surface_dirty: bool,
+    unfocused_elapsed_ms: Option<u64>,
+) -> MainSurfaceRefresh {
+    if surface_dirty {
+        MainSurfaceRefresh::FullVisibilityAndBounds
+    } else if unfocused_elapsed_ms.is_some_and(|ms| ms >= MAIN_IDLE_REFRESH_MS) {
+        MainSurfaceRefresh::GentleBounds
+    } else {
+        MainSurfaceRefresh::None
+    }
+}
+
+pub fn apply_main_window_background(app: &AppHandle, theme: &str) {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.set_background_color(Some(studio_background_color(theme)));
+    }
+}
+
+pub fn refresh_main_webview_surface(main_win: &WebviewWindow, toggle_visibility: bool) {
+    if !main_win.is_visible().unwrap_or(false) || main_win.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let webview: &Webview = main_win.as_ref();
+    if toggle_visibility {
+        let _ = webview.hide();
+        let _ = webview.show();
+    } else {
+        let _ = webview.show();
+    }
+    let _ = main_win.with_webview(|platform_wv| {
+        #[cfg(windows)]
+        unsafe {
+            let _ = platform_wv.controller().NotifyParentWindowPositionChanged();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = platform_wv;
+        }
+    });
+    if let Ok(size) = main_win.inner_size() {
+        if let Some(((nw, nh), (fw, fh))) = compute_webview_nudge_sizes(size.width, size.height) {
+            let _ = webview.set_bounds(Rect {
+                position: PhysicalPosition::new(0, 0).into(),
+                size: PhysicalSize::new(nw, nh).into(),
+            });
+            let _ = webview.set_bounds(Rect {
+                position: PhysicalPosition::new(0, 0).into(),
+                size: PhysicalSize::new(fw, fh).into(),
+            });
+        }
+    }
+    #[cfg(windows)]
+    if let Ok(hwnd) = main_win.hwnd() {
+        redraw_window_hwnd(hwnd.0 as isize);
+    }
+}
+
+pub fn schedule_main_webview_refresh(app: &AppHandle, toggle_visibility: bool) {
+    let seq = {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.main_show_seq = guard.main_show_seq.wrapping_add(1);
+        guard.main_surface_dirty = false;
+        guard.main_unfocused_at = None;
+        guard.main_show_seq
+    };
+
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(main_win) = handle.get_webview_window("main") {
+            refresh_main_webview_surface(&main_win, toggle_visibility);
+        }
+        tokio_sleep_ms(80).await;
+        let still_current = {
+            let state = handle.state::<AppState>();
+            let guard = lock_state(&state);
+            guard.main_show_seq == seq
+        };
+        if still_current {
+            if let Some(main_win) = handle.get_webview_window("main") {
+                refresh_main_webview_surface(&main_win, false);
+            }
+        }
+    });
+}
+
+pub fn hide_main_window(app: &AppHandle) {
+    {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.main_show_seq = guard.main_show_seq.wrapping_add(1);
+        guard.main_surface_dirty = true;
+        guard.main_unfocused_at = None;
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let webview: &Webview = main_win.as_ref();
+        let _ = webview.hide();
+        let _ = main_win.hide();
+    }
+}
+
+pub fn on_main_window_minimized(app: &AppHandle) {
+    {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.main_show_seq = guard.main_show_seq.wrapping_add(1);
+        guard.main_surface_dirty = true;
+        guard.main_unfocused_at = Some(Instant::now());
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let webview: &Webview = main_win.as_ref();
+        let _ = webview.hide();
+    }
+}
+
+pub fn on_main_window_resized_nonempty(app: &AppHandle) {
+    let was_dirty = {
+        let state = app.state::<AppState>();
+        let guard = lock_state(&state);
+        guard.main_surface_dirty
+    };
+    if was_dirty {
+        schedule_main_webview_refresh(app, true);
+    }
+}
+
+pub fn on_main_window_focus_changed(app: &AppHandle, focused: bool) {
+    if !focused {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.main_unfocused_at = Some(Instant::now());
+        return;
+    }
+    let action = {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        let elapsed_ms = guard
+            .main_unfocused_at
+            .take()
+            .map(|t| t.elapsed().as_millis() as u64);
+        main_focus_refresh_action(guard.main_surface_dirty, elapsed_ms)
+    };
+    match action {
+        MainSurfaceRefresh::FullVisibilityAndBounds => {
+            schedule_main_webview_refresh(app, true);
+        }
+        MainSurfaceRefresh::GentleBounds => {
+            schedule_main_webview_refresh(app, false);
+        }
+        MainSurfaceRefresh::None => {}
+    }
+}
+
 pub fn show_main_window(app: &AppHandle) {
     if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.unminimize();
+        if main_win.is_minimized().unwrap_or(false) {
+            let _ = main_win.unminimize();
+        }
         let _ = main_win.show();
         let _ = main_win.set_focus();
+        schedule_main_webview_refresh(app, true);
         let _ = app.emit_to("main", "studio-shown", ());
     }
+}
+
+#[tauri::command]
+pub fn show_main_studio(app: AppHandle) {
+    show_main_window(&app);
 }
 
 fn exclude_overlay_window(win: &WebviewWindow, excluded: bool) -> bool {
@@ -855,6 +1041,10 @@ pub fn update_settings(
         guard.settings = clean.clone();
     }
 
+    if clean.theme != prev_settings.theme {
+        apply_main_window_background(&app, &clean.theme);
+    }
+
     if let Some(tray) = app.tray_by_id("scrollforge-tray") {
         let _ = tray.set_tooltip(Some(format_tray_tooltip(&clean)));
     }
@@ -895,8 +1085,8 @@ async fn trigger_region_selection_inner(
     let main_was_visible = if let Some(prev) = preserve_main_was_visible {
         if let Some(main_win) = app.get_webview_window("main") {
             if main_win.is_visible().unwrap_or(false) {
-                let _ = exclude_overlay_window(&main_win, true);
-                let _ = main_win.hide();
+                disable_window_dwm_transitions(&main_win);
+                hide_main_window(&app);
                 dwm_flush();
                 tokio_sleep_ms(110).await;
                 dwm_flush();
@@ -905,8 +1095,8 @@ async fn trigger_region_selection_inner(
         prev
     } else if let Some(main_win) = app.get_webview_window("main") {
         if main_win.is_visible().unwrap_or(false) {
-            let _ = exclude_overlay_window(&main_win, true);
-            let _ = main_win.hide();
+            disable_window_dwm_transitions(&main_win);
+            hide_main_window(&app);
             dwm_flush();
             tokio_sleep_ms(130).await;
             dwm_flush();
@@ -929,10 +1119,6 @@ async fn trigger_region_selection_inner(
     let monitors = get_all_monitors_physical();
     let backdrop_result = grab_physical_rgba(bounds.x, bounds.y, bounds.width, bounds.height)
         .and_then(|rgba| encode_rgba_as_png(&rgba).map(|png| (rgba, png)));
-
-    if let Some(main_win) = app.get_webview_window("main") {
-        let _ = exclude_overlay_window(&main_win, false);
-    }
 
     let (backdrop_img, png_bytes) = match backdrop_result {
         Ok(pair) => pair,
@@ -2910,5 +3096,76 @@ mod tests {
         let (fx, fy, fallback_rect) = resolve_tray_anchor(1800, 1055, Some(stale), 1.25);
         assert_eq!((fx, fy), (1800, 1055));
         assert_eq!(fallback_rect, None);
+    }
+
+    #[test]
+    fn tauri_conf_main_window_defines_non_white_background_color() {
+        let raw = include_str!("../../tauri.conf.json");
+        let parsed: serde_json::Value = serde_json::from_str(raw).expect("valid tauri.conf.json");
+        let main_win = parsed["app"]["windows"]
+            .as_array()
+            .expect("windows array")
+            .iter()
+            .find(|w| w["label"].as_str() == Some("main"))
+            .expect("main window entry");
+        let bg = main_win["backgroundColor"]
+            .as_str()
+            .expect("main window must configure backgroundColor to prevent white WebView2 backing");
+        assert_eq!(bg.to_ascii_lowercase(), "#0b0b0b");
+    }
+
+    #[test]
+    fn studio_background_color_matches_dark_and_light_stage_tokens() {
+        assert_eq!(
+            studio_background_color("dark"),
+            tauri::window::Color(0x0B, 0x0B, 0x0B, 0xFF)
+        );
+        assert_eq!(
+            studio_background_color("light"),
+            tauri::window::Color(0xEE, 0xF3, 0xE2, 0xFF)
+        );
+        assert_eq!(
+            studio_background_color("unknown"),
+            tauri::window::Color(0x0B, 0x0B, 0x0B, 0xFF)
+        );
+    }
+
+    #[test]
+    fn compute_webview_nudge_sizes_nudges_valid_bounds_and_skips_minimized() {
+        assert_eq!(compute_webview_nudge_sizes(0, 0), None);
+        assert_eq!(compute_webview_nudge_sizes(2, 800), None);
+        assert_eq!(compute_webview_nudge_sizes(1920, 2), None);
+        assert_eq!(
+            compute_webview_nudge_sizes(1920, 1040),
+            Some(((1919, 1040), (1920, 1040)))
+        );
+    }
+
+    #[test]
+    fn main_focus_refresh_action_distinguishes_hidden_idle_and_quick_alt_tab() {
+        assert_eq!(
+            main_focus_refresh_action(true, None),
+            MainSurfaceRefresh::FullVisibilityAndBounds
+        );
+        assert_eq!(
+            main_focus_refresh_action(true, Some(50)),
+            MainSurfaceRefresh::FullVisibilityAndBounds
+        );
+        assert_eq!(
+            main_focus_refresh_action(false, Some(500)),
+            MainSurfaceRefresh::None
+        );
+        assert_eq!(
+            main_focus_refresh_action(false, None),
+            MainSurfaceRefresh::None
+        );
+        assert_eq!(
+            main_focus_refresh_action(false, Some(MAIN_IDLE_REFRESH_MS)),
+            MainSurfaceRefresh::GentleBounds
+        );
+        assert_eq!(
+            main_focus_refresh_action(false, Some(MAIN_IDLE_REFRESH_MS + 60_000)),
+            MainSurfaceRefresh::GentleBounds
+        );
     }
 }

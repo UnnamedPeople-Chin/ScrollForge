@@ -183,9 +183,10 @@ mod platform {
     };
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-        EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, MonitorFromPoint, ReleaseDC,
-        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
-        HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+        EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, MonitorFromPoint, RedrawWindow,
+        ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+        HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, RDW_ALLCHILDREN, RDW_FRAME,
+        RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY,
     };
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -522,6 +523,20 @@ mod platform {
         }
         unsafe {
             let _ = SetForegroundWindow(HWND(hwnd as _));
+        }
+    }
+
+    pub fn redraw_window_hwnd(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let _ = RedrawWindow(
+                HWND(hwnd as _),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME,
+            );
         }
     }
 
@@ -985,6 +1000,8 @@ mod platform {
 
     pub fn focus_window_hwnd(_hwnd: isize) {}
 
+    pub fn redraw_window_hwnd(_hwnd: isize) {}
+
     pub fn get_all_monitors_physical() -> Vec<CaptureMonitorInfo> {
         vec![CaptureMonitorInfo {
             index: 1,
@@ -1056,8 +1073,9 @@ pub use platform::{
     get_all_monitor_work_rects_physical, get_all_monitors_physical, get_foreground_hwnd,
     get_hwnd_display_affinity, get_key_state_flags, get_monitor_available_logical_rect,
     get_monitor_work_rect_physical, get_scale_for_point, get_virtual_screen_bounds,
-    grab_physical_rgba, is_key_pressed, send_mouse_wheel_at, set_hwnd_capture_excluded,
-    spawn_global_hotkey_listener, strip_dwm_border_and_rounding, HotkeyHandle,
+    grab_physical_rgba, is_key_pressed, redraw_window_hwnd, send_mouse_wheel_at,
+    set_hwnd_capture_excluded, spawn_global_hotkey_listener, strip_dwm_border_and_rounding,
+    HotkeyHandle,
 };
 
 #[cfg(test)]

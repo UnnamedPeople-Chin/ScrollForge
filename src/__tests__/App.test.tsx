@@ -402,21 +402,21 @@ describe("ScrollForge Studio App", () => {
   });
 
   it("auto-opens What's New dialog once after an update and toggles earlier releases", async () => {
-    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.9");
+    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.10");
     render(<App />);
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(screen.getByText("Updated from v0.5.9")).toBeInTheDocument();
+    expect(screen.getByText("Updated from v0.5.10")).toBeInTheDocument();
     expect(
-      screen.getByText("Auto-Stop at Scroll End, Window Header Stitch Fix & Visible Snap Shortcut"),
+      screen.getByText("Blank White Window Fix & WebView2 Surface Recovery"),
     ).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.10");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.11");
 
     const toggleBtn = screen.getByRole("button", { name: /Show earlier releases/i });
     fireEvent.click(toggleBtn);
     expect(
-      screen.getByText("Smart Dodging Capture Toolbar & Drag-Through Selection"),
+      screen.getByText("Auto-Stop at Scroll End, Window Header Stitch Fix & Visible Snap Shortcut"),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Got it/i }));
@@ -431,7 +431,7 @@ describe("ScrollForge Studio App", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.10");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.11");
   });
 
   it("renders RegionSelectorView with target modes, scroll/snap switch, and keyboard switching", async () => {

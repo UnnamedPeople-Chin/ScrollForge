@@ -484,25 +484,29 @@ export async function clearRecentCaptures(): Promise<void> {
 
 export async function getAppVersion(): Promise<string> {
   if (!isTauriRuntime()) {
-    return "0.5.10";
+    return "0.5.11";
   }
   try {
     const { getVersion } = await import("@tauri-apps/api/app");
     return await getVersion();
   } catch {
-    return "0.5.10";
+    return "0.5.11";
   }
 }
 
 export async function showStudioWindow(): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
-    const { getCurrentWindow } = await import("@tauri-apps/api/window");
-    const win = getCurrentWindow();
-    await win.show();
-    await win.setFocus();
+    await tauriInvoke<void>("show_main_studio");
   } catch {
-    // Ignore if window cannot be focused in background session.
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const win = getCurrentWindow();
+      await win.show();
+      await win.setFocus();
+    } catch {
+      // Ignore if window cannot be focused in background session.
+    }
   }
 }
 
@@ -516,7 +520,7 @@ export async function getTrayMenuState(): Promise<TrayMenuStatePayload> {
       theme: saved === "light" ? "light" : "dark",
       capture_hotkey: "F9",
       capture_hotkey_alt: "Ctrl+Alt+S",
-      version: "0.5.10",
+      version: "0.5.11",
       update_version: null,
       update_ready: false,
     };
