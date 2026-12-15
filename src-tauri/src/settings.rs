@@ -122,7 +122,15 @@ fn default_capture_hotkey() -> String {
 }
 
 fn default_capture_hotkey_alt() -> String {
-    "Ctrl+Alt+S".to_string()
+    "F8".to_string()
+}
+
+fn default_ocr_hotkey() -> String {
+    "Ctrl+Alt+O".to_string()
+}
+
+fn default_snap_after_capture() -> String {
+    "studio".to_string()
 }
 
 fn default_true() -> bool {
@@ -150,6 +158,14 @@ pub struct AppSettings {
     pub capture_hotkey: String,
     #[serde(default = "default_capture_hotkey_alt")]
     pub capture_hotkey_alt: String,
+    #[serde(default = "default_ocr_hotkey")]
+    pub ocr_hotkey: String,
+    #[serde(default)]
+    pub replace_win_shift_s: bool,
+    #[serde(default)]
+    pub replace_print_screen: bool,
+    #[serde(default = "default_snap_after_capture")]
+    pub snap_after_capture: String,
     #[serde(default = "default_true")]
     pub check_updates_on_startup: bool,
     #[serde(default = "default_tray_click_action")]
@@ -168,6 +184,10 @@ impl Default for AppSettings {
             launch_on_startup: false,
             capture_hotkey: default_capture_hotkey(),
             capture_hotkey_alt: default_capture_hotkey_alt(),
+            ocr_hotkey: default_ocr_hotkey(),
+            replace_win_shift_s: false,
+            replace_print_screen: false,
+            snap_after_capture: default_snap_after_capture(),
             check_updates_on_startup: true,
             tray_click_action: default_tray_click_action(),
             auto_update_mode: default_auto_update_mode(),
@@ -218,16 +238,44 @@ impl AppSettings {
                 parsed_alt
             };
         }
+
+        let ocr_trimmed = self.ocr_hotkey.trim();
+        if ocr_trimmed.is_empty() {
+            self.ocr_hotkey = String::new();
+        } else {
+            let parsed_ocr = parse_hotkey_spec(ocr_trimmed)
+                .map(|p| p.canonical)
+                .unwrap_or_else(|_| default_ocr_hotkey());
+            self.ocr_hotkey =
+                if parsed_ocr == self.capture_hotkey || parsed_ocr == self.capture_hotkey_alt {
+                    String::new()
+                } else {
+                    parsed_ocr
+                };
+        }
+
+        if !matches!(self.snap_after_capture.as_str(), "studio" | "quick_copy") {
+            self.snap_after_capture = default_snap_after_capture();
+        }
         self
     }
 }
 
 pub fn format_hotkey_hint(settings: &AppSettings) -> String {
-    if settings.capture_hotkey_alt.trim().is_empty() {
-        settings.capture_hotkey.clone()
+    let mut parts = vec![settings.capture_hotkey.clone()];
+    let snap = if settings.replace_win_shift_s {
+        "Win+Shift+S"
+    } else if !settings.capture_hotkey_alt.trim().is_empty() {
+        settings.capture_hotkey_alt.as_str()
+    } else if settings.replace_print_screen {
+        "PrintScreen"
     } else {
-        format!("{} / {}", settings.capture_hotkey, settings.capture_hotkey_alt)
+        ""
+    };
+    if !snap.is_empty() {
+        parts.push(snap.to_string());
     }
+    parts.join(" / ")
 }
 
 pub fn format_tray_tooltip(settings: &AppSettings) -> String {
@@ -316,6 +364,10 @@ mod tests {
             launch_on_startup: true,
             capture_hotkey: "Ctrl+Shift+X".to_string(),
             capture_hotkey_alt: "F8".to_string(),
+            ocr_hotkey: "Ctrl+Alt+O".to_string(),
+            replace_win_shift_s: true,
+            replace_print_screen: false,
+            snap_after_capture: "quick_copy".to_string(),
             check_updates_on_startup: false,
             tray_click_action: "studio".to_string(),
             auto_update_mode: "manual".to_string(),
@@ -347,7 +399,11 @@ mod tests {
         assert_eq!(loaded.auto_scroll_speed, "normal");
         assert!(!loaded.launch_on_startup);
         assert_eq!(loaded.capture_hotkey, "F9");
-        assert_eq!(loaded.capture_hotkey_alt, "Ctrl+Alt+S");
+        assert_eq!(loaded.capture_hotkey_alt, "F8");
+        assert_eq!(loaded.ocr_hotkey, "Ctrl+Alt+O");
+        assert!(!loaded.replace_win_shift_s);
+        assert!(!loaded.replace_print_screen);
+        assert_eq!(loaded.snap_after_capture, "studio");
         assert!(loaded.check_updates_on_startup);
         assert_eq!(loaded.tray_click_action, "menu");
         assert_eq!(loaded.auto_update_mode, "auto_download");
@@ -393,17 +449,22 @@ mod tests {
         let mut s = AppSettings::default();
         assert_eq!(
             format_tray_tooltip(&s),
-            "ScrollForge (Click for menu, F9 / Ctrl+Alt+S to capture)"
+            "ScrollForge (Click for menu, F9 / F8 to capture)"
         );
         s.tray_click_action = "capture".to_string();
         assert_eq!(
             format_tray_tooltip(&s),
-            "ScrollForge (Left-click or F9 / Ctrl+Alt+S to capture)"
+            "ScrollForge (Left-click or F9 / F8 to capture)"
         );
         s.tray_click_action = "studio".to_string();
         assert_eq!(
             format_tray_tooltip(&s),
-            "ScrollForge (Click for Studio, F9 / Ctrl+Alt+S to capture)"
+            "ScrollForge (Click for Studio, F9 / F8 to capture)"
+        );
+        s.replace_win_shift_s = true;
+        assert_eq!(
+            format_tray_tooltip(&s),
+            "ScrollForge (Click for Studio, F9 / Win+Shift+S to capture)"
         );
     }
 
@@ -429,5 +490,43 @@ mod tests {
         assert!(parse_hotkey_spec("K").is_err(), "letter alone rejected");
         assert!(parse_hotkey_spec("Shift+K").is_err(), "shift+letter alone rejected");
         assert!(parse_hotkey_spec("Ctrl+").is_err(), "trailing plus rejected");
+    }
+
+    #[test]
+    fn default_settings_use_f9_scroll_f8_snap_and_quick_ocr_defaults() {
+        let s = AppSettings::default();
+        assert_eq!(s.capture_hotkey, "F9");
+        assert_eq!(s.capture_hotkey_alt, "F8");
+        assert_eq!(s.ocr_hotkey, "Ctrl+Alt+O");
+        assert!(!s.replace_win_shift_s);
+        assert!(!s.replace_print_screen);
+        assert_eq!(s.snap_after_capture, "studio");
+    }
+
+    #[test]
+    fn settings_normalization_deduplicates_all_three_hotkeys_and_clamps_snap_action() {
+        let dup = AppSettings {
+            capture_hotkey: "F9".to_string(),
+            capture_hotkey_alt: "F8".to_string(),
+            ocr_hotkey: "F8".to_string(),
+            snap_after_capture: "invalid_mode".to_string(),
+            replace_win_shift_s: true,
+            replace_print_screen: true,
+            ..AppSettings::default()
+        }
+        .normalized();
+        assert_eq!(dup.capture_hotkey, "F9");
+        assert_eq!(dup.capture_hotkey_alt, "F8");
+        assert_eq!(dup.ocr_hotkey, "");
+        assert_eq!(dup.snap_after_capture, "studio");
+        assert!(dup.replace_win_shift_s);
+        assert!(dup.replace_print_screen);
+
+        let quick = AppSettings {
+            snap_after_capture: "quick_copy".to_string(),
+            ..AppSettings::default()
+        }
+        .normalized();
+        assert_eq!(quick.snap_after_capture, "quick_copy");
     }
 }

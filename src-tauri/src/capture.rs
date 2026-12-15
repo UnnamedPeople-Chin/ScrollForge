@@ -2,10 +2,126 @@ use crate::settings::ParsedHotkey;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyAction {
+    ScrollCapture,
+    SnapCapture,
+    QuickOcr,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HotkeyBindings {
+    pub scroll: Option<ParsedHotkey>,
+    pub snap: Option<ParsedHotkey>,
+    pub ocr: Option<ParsedHotkey>,
+    pub replace_win_shift_s: bool,
+    pub replace_print_screen: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HotkeyRegistrationResult {
-    pub primary_ok: bool,
-    pub secondary_ok: bool,
+    pub scroll_ok: bool,
+    pub snap_ok: bool,
+    pub ocr_ok: bool,
+    pub hook_ok: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LowLevelHookConfig {
+    pub replace_win_shift_s: bool,
+    pub replace_print_screen: bool,
+}
+
+impl LowLevelHookConfig {
+    pub fn any_enabled(self) -> bool {
+        self.replace_win_shift_s || self.replace_print_screen
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LowLevelHookState {
+    pub win_shift_s_held: bool,
+    pub print_screen_held: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HookKeyEvent {
+    pub vk: u32,
+    pub is_key_down: bool,
+    pub is_injected: bool,
+    pub win_down: bool,
+    pub shift_down: bool,
+    pub ctrl_down: bool,
+    pub alt_down: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookDecision {
+    PassThrough,
+    SwallowOnly,
+    Trigger {
+        action: HotkeyAction,
+        suppress_start_menu: bool,
+    },
+}
+
+pub fn evaluate_low_level_hook(
+    state: &mut LowLevelHookState,
+    cfg: LowLevelHookConfig,
+    ev: HookKeyEvent,
+) -> HookDecision {
+    const VK_S_CODE: u32 = 0x53;
+    const VK_SNAPSHOT_CODE: u32 = 0x2C;
+    const VK_LWIN_CODE: u32 = 0x5B;
+    const VK_RWIN_CODE: u32 = 0x5C;
+
+    if ev.is_injected {
+        return HookDecision::PassThrough;
+    }
+
+    // Never swallow modifier key-up; only reset held flags so keys can never get stuck.
+    if !ev.is_key_down && (ev.vk == VK_LWIN_CODE || ev.vk == VK_RWIN_CODE) {
+        state.win_shift_s_held = false;
+        return HookDecision::PassThrough;
+    }
+
+    if cfg.replace_win_shift_s && ev.vk == VK_S_CODE {
+        if ev.is_key_down {
+            if ev.win_down && ev.shift_down && !ev.ctrl_down && !ev.alt_down {
+                if state.win_shift_s_held {
+                    return HookDecision::SwallowOnly;
+                }
+                state.win_shift_s_held = true;
+                return HookDecision::Trigger {
+                    action: HotkeyAction::SnapCapture,
+                    suppress_start_menu: true,
+                };
+            }
+        } else if state.win_shift_s_held {
+            state.win_shift_s_held = false;
+            return HookDecision::SwallowOnly;
+        }
+    }
+
+    if cfg.replace_print_screen && ev.vk == VK_SNAPSHOT_CODE {
+        if ev.is_key_down {
+            if !ev.win_down && !ev.shift_down && !ev.ctrl_down && !ev.alt_down {
+                if state.print_screen_held {
+                    return HookDecision::SwallowOnly;
+                }
+                state.print_screen_held = true;
+                return HookDecision::Trigger {
+                    action: HotkeyAction::SnapCapture,
+                    suppress_start_menu: false,
+                };
+            }
+        } else if state.print_screen_held {
+            state.print_screen_held = false;
+            return HookDecision::SwallowOnly;
+        }
+    }
+
+    HookDecision::PassThrough
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -174,8 +290,9 @@ mod platform {
     use super::*;
     use std::ffi::c_void;
     use std::mem::size_of;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::thread;
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, WPARAM};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
         DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
@@ -192,20 +309,26 @@ mod platform {
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
-        INPUT_0, INPUT_MOUSE, MOD_NOREPEAT, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+        INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_NOREPEAT,
+        MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+        VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetCursorPos, GetDesktopWindow, GetForegroundWindow,
-        GetMessageW, GetShellWindow, GetSystemMetrics, GetWindowDisplayAffinity, GetWindowLongW,
-        GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, PeekMessageW, PostThreadMessageW, SetCursorPos, SetForegroundWindow,
-        SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
-        HWND_TOPMOST, MSG, PM_NOREMOVE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-        WINDOW_DISPLAY_AFFINITY, WM_APP, WM_HOTKEY, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
-        WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_STATICEDGE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
-        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        CallNextHookEx, EnumWindows, GetClassNameW, GetCursorPos, GetDesktopWindow,
+        GetForegroundWindow, GetMessageW, GetShellWindow, GetSystemMetrics,
+        GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PeekMessageW,
+        PostThreadMessageW, SetCursorPos, SetForegroundWindow, SetWindowDisplayAffinity,
+        SetWindowLongW, SetWindowPos, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx,
+        GWL_EXSTYLE, GWL_STYLE, HHOOK, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
+        PM_NOREMOVE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SW_SHOWNOACTIVATE,
+        WH_KEYBOARD_LL,
+        WINDOW_DISPLAY_AFFINITY, WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
+        WM_SYSKEYUP, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
+        WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+        WS_THICKFRAME,
     };
 
     struct ScreenDcGuard(HDC);
@@ -540,6 +663,15 @@ mod platform {
         }
     }
 
+    pub fn show_window_no_activate(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let _ = ShowWindow(HWND(hwnd as _), SW_SHOWNOACTIVATE);
+        }
+    }
+
     unsafe extern "system" fn enum_monitors_full_cb(
         hmon: HMONITOR,
         _hdc: HDC,
@@ -751,10 +883,20 @@ mod platform {
     }
 
     const WM_REBIND_HOTKEYS: u32 = WM_APP + 1;
+    const WM_HOOK_TRIGGER: u32 = WM_APP + 2;
+
+    const HOTKEY_ID_SCROLL: i32 = 1;
+    const HOTKEY_ID_SNAP: i32 = 2;
+    const HOTKEY_ID_OCR: i32 = 3;
+
+    static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+    static HOOK_REPLACE_WIN_SHIFT_S: AtomicBool = AtomicBool::new(false);
+    static HOOK_REPLACE_PRINT_SCREEN: AtomicBool = AtomicBool::new(false);
+    static HOOK_WIN_SHIFT_S_HELD: AtomicBool = AtomicBool::new(false);
+    static HOOK_PRINT_SCREEN_HELD: AtomicBool = AtomicBool::new(false);
 
     struct RebindRequest {
-        primary: Option<ParsedHotkey>,
-        secondary: Option<ParsedHotkey>,
+        bindings: HotkeyBindings,
         reply: std::sync::mpsc::Sender<Result<(), String>>,
     }
 
@@ -764,11 +906,7 @@ mod platform {
     }
 
     impl HotkeyHandle {
-        pub fn rebind(
-            &self,
-            primary: Option<ParsedHotkey>,
-            secondary: Option<ParsedHotkey>,
-        ) -> Result<(), String> {
+        pub fn rebind(&self, bindings: HotkeyBindings) -> Result<(), String> {
             if self.thread_id == 0 {
                 return Err("Global hotkey listener did not initialize".to_string());
             }
@@ -780,8 +918,7 @@ mod platform {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard
                     .send(RebindRequest {
-                        primary,
-                        secondary,
+                        bindings,
                         reply: reply_tx,
                     })
                     .map_err(|_| "Global hotkey listener is not running".to_string())?;
@@ -799,6 +936,146 @@ mod platform {
                 .recv_timeout(std::time::Duration::from_secs(2))
                 .map_err(|_| "Timed out while updating global hotkeys".to_string())?
         }
+    }
+
+    fn action_to_code(action: HotkeyAction) -> usize {
+        match action {
+            HotkeyAction::ScrollCapture => 1,
+            HotkeyAction::SnapCapture => 2,
+            HotkeyAction::QuickOcr => 3,
+        }
+    }
+
+    fn action_from_code(code: usize) -> Option<HotkeyAction> {
+        match code {
+            1 => Some(HotkeyAction::ScrollCapture),
+            2 => Some(HotkeyAction::SnapCapture),
+            3 => Some(HotkeyAction::QuickOcr),
+            _ => None,
+        }
+    }
+
+    unsafe fn send_start_menu_suppress_key() {
+        // Send an unassigned dummy virtual key (0xE8) while Win is still held so
+        // Windows Explorer treats Win as a combo modifier and does not open Start.
+        const VK_DUMMY_SUPPRESS: u16 = 0xE8;
+        let inputs = [
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(VK_DUMMY_SUPPRESS),
+                        wScan: 0,
+                        dwFlags: Default::default(),
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            },
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(VK_DUMMY_SUPPRESS),
+                        wScan: 0,
+                        dwFlags: KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            },
+        ];
+        let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+
+    unsafe extern "system" fn low_level_keyboard_proc(
+        n_code: i32,
+        w_param: WPARAM,
+        l_param: LPARAM,
+    ) -> LRESULT {
+        if n_code >= 0 {
+            let msg = w_param.0 as u32;
+            let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+            if is_down || is_up {
+                let info = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
+                let cfg = LowLevelHookConfig {
+                    replace_win_shift_s: HOOK_REPLACE_WIN_SHIFT_S.load(Ordering::Relaxed),
+                    replace_print_screen: HOOK_REPLACE_PRINT_SCREEN.load(Ordering::Relaxed),
+                };
+                if cfg.any_enabled() {
+                    let key_down =
+                        |vk: VIRTUAL_KEY| (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0;
+                    let ev = HookKeyEvent {
+                        vk: info.vkCode,
+                        is_key_down: is_down,
+                        is_injected: (info.flags.0 & LLKHF_INJECTED.0) != 0,
+                        win_down: key_down(VK_LWIN) || key_down(VK_RWIN),
+                        shift_down: key_down(VK_LSHIFT) || key_down(VK_RSHIFT),
+                        ctrl_down: key_down(VK_LCONTROL) || key_down(VK_RCONTROL),
+                        alt_down: key_down(VK_LMENU) || key_down(VK_RMENU),
+                    };
+                    let mut state = LowLevelHookState {
+                        win_shift_s_held: HOOK_WIN_SHIFT_S_HELD.load(Ordering::Relaxed),
+                        print_screen_held: HOOK_PRINT_SCREEN_HELD.load(Ordering::Relaxed),
+                    };
+                    let decision = evaluate_low_level_hook(&mut state, cfg, ev);
+                    HOOK_WIN_SHIFT_S_HELD.store(state.win_shift_s_held, Ordering::Relaxed);
+                    HOOK_PRINT_SCREEN_HELD.store(state.print_screen_held, Ordering::Relaxed);
+
+                    match decision {
+                        HookDecision::PassThrough => {}
+                        HookDecision::SwallowOnly => return LRESULT(1),
+                        HookDecision::Trigger {
+                            action,
+                            suppress_start_menu,
+                        } => {
+                            let tid = HOOK_THREAD_ID.load(Ordering::Relaxed);
+                            if tid != 0 {
+                                let _ = PostThreadMessageW(
+                                    tid,
+                                    WM_HOOK_TRIGGER,
+                                    WPARAM(action_to_code(action)),
+                                    LPARAM(if suppress_start_menu { 1 } else { 0 }),
+                                );
+                            }
+                            return LRESULT(1);
+                        }
+                    }
+                }
+            }
+        }
+        CallNextHookEx(None, n_code, w_param, l_param)
+    }
+
+    unsafe fn sync_low_level_hook(
+        hook_slot: &mut Option<HHOOK>,
+        cfg: LowLevelHookConfig,
+    ) -> Result<(), String> {
+        HOOK_REPLACE_WIN_SHIFT_S.store(cfg.replace_win_shift_s, Ordering::SeqCst);
+        HOOK_REPLACE_PRINT_SCREEN.store(cfg.replace_print_screen, Ordering::SeqCst);
+        if !cfg.replace_win_shift_s {
+            HOOK_WIN_SHIFT_S_HELD.store(false, Ordering::SeqCst);
+        }
+        if !cfg.replace_print_screen {
+            HOOK_PRINT_SCREEN_HELD.store(false, Ordering::SeqCst);
+        }
+
+        if cfg.any_enabled() {
+            if hook_slot.is_none() {
+                let hook = SetWindowsHookExW(
+                    WH_KEYBOARD_LL,
+                    Some(low_level_keyboard_proc),
+                    None,
+                    0,
+                )
+                .map_err(|e| format!("Failed to enable Windows shortcut override hook: {e}"))?;
+                *hook_slot = Some(hook);
+            }
+        } else if let Some(hook) = hook_slot.take() {
+            let _ = UnhookWindowsHookEx(hook);
+        }
+        Ok(())
     }
 
     unsafe fn register_hotkey_slot(id: i32, hk: Option<&ParsedHotkey>) -> Result<(), String> {
@@ -819,14 +1096,35 @@ mod platform {
         })
     }
 
+    unsafe fn unregister_all_slots() {
+        let _ = UnregisterHotKey(HWND::default(), HOTKEY_ID_SCROLL);
+        let _ = UnregisterHotKey(HWND::default(), HOTKEY_ID_SNAP);
+        let _ = UnregisterHotKey(HWND::default(), HOTKEY_ID_OCR);
+    }
+
+    unsafe fn apply_register_slots(bindings: &HotkeyBindings) -> Result<(), String> {
+        if let Err(err) = register_hotkey_slot(HOTKEY_ID_SCROLL, bindings.scroll.as_ref()) {
+            unregister_all_slots();
+            return Err(err);
+        }
+        if let Err(err) = register_hotkey_slot(HOTKEY_ID_SNAP, bindings.snap.as_ref()) {
+            unregister_all_slots();
+            return Err(err);
+        }
+        if let Err(err) = register_hotkey_slot(HOTKEY_ID_OCR, bindings.ocr.as_ref()) {
+            unregister_all_slots();
+            return Err(err);
+        }
+        Ok(())
+    }
+
     pub fn spawn_global_hotkey_listener<F, S>(
-        initial_primary: Option<ParsedHotkey>,
-        initial_secondary: Option<ParsedHotkey>,
-        on_capture: F,
+        initial: HotkeyBindings,
+        on_action: F,
         on_status: S,
     ) -> HotkeyHandle
     where
-        F: Fn() + Send + 'static,
+        F: Fn(HotkeyAction) + Send + 'static,
         S: FnOnce(HotkeyRegistrationResult) + Send + 'static,
     {
         let (tid_tx, tid_rx) = std::sync::mpsc::channel();
@@ -836,67 +1134,117 @@ mod platform {
             let mut peek = MSG::default();
             let _ = PeekMessageW(&mut peek, HWND::default(), 0, 0, PM_NOREMOVE);
             let tid = GetCurrentThreadId();
+            HOOK_THREAD_ID.store(tid, Ordering::SeqCst);
             let _ = tid_tx.send(tid);
 
-            let mut current_primary = initial_primary;
-            let mut current_secondary = initial_secondary;
+            let mut current = initial;
+            let mut hook_slot: Option<HHOOK> = None;
 
-            let primary_ok = if current_primary.is_some() {
-                let ok = register_hotkey_slot(1, current_primary.as_ref()).is_ok();
+            let scroll_ok = if current.scroll.is_some() {
+                let ok = register_hotkey_slot(HOTKEY_ID_SCROLL, current.scroll.as_ref()).is_ok();
                 if !ok {
-                    eprintln!("ScrollForge: failed to register primary global hotkey");
-                    current_primary = None;
+                    eprintln!("ScrollForge: failed to register Scroll capture hotkey");
+                    current.scroll = None;
                 }
                 ok
             } else {
                 true
             };
 
-            let secondary_ok = if current_secondary.is_some() {
-                let ok = register_hotkey_slot(2, current_secondary.as_ref()).is_ok();
+            let snap_ok = if current.snap.is_some() {
+                let ok = register_hotkey_slot(HOTKEY_ID_SNAP, current.snap.as_ref()).is_ok();
                 if !ok {
-                    eprintln!("ScrollForge: failed to register secondary global hotkey");
-                    current_secondary = None;
+                    eprintln!("ScrollForge: failed to register Snap capture hotkey");
+                    current.snap = None;
                 }
                 ok
             } else {
                 true
             };
+
+            let ocr_ok = if current.ocr.is_some() {
+                let ok = register_hotkey_slot(HOTKEY_ID_OCR, current.ocr.as_ref()).is_ok();
+                if !ok {
+                    eprintln!("ScrollForge: failed to register Quick OCR hotkey");
+                    current.ocr = None;
+                }
+                ok
+            } else {
+                true
+            };
+
+            let hook_cfg = LowLevelHookConfig {
+                replace_win_shift_s: current.replace_win_shift_s,
+                replace_print_screen: current.replace_print_screen,
+            };
+            let hook_ok = sync_low_level_hook(&mut hook_slot, hook_cfg).is_ok();
+            if !hook_ok {
+                eprintln!("ScrollForge: failed to install Windows low-level shortcut hook");
+                current.replace_win_shift_s = false;
+                current.replace_print_screen = false;
+            }
 
             on_status(HotkeyRegistrationResult {
-                primary_ok,
-                secondary_ok,
+                scroll_ok,
+                snap_ok,
+                ocr_ok,
+                hook_ok,
             });
 
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
                 if msg.message == WM_HOTKEY {
-                    on_capture();
+                    let action = match msg.wParam.0 as i32 {
+                        HOTKEY_ID_SCROLL => Some(HotkeyAction::ScrollCapture),
+                        HOTKEY_ID_SNAP => Some(HotkeyAction::SnapCapture),
+                        HOTKEY_ID_OCR => Some(HotkeyAction::QuickOcr),
+                        _ => None,
+                    };
+                    if let Some(act) = action {
+                        on_action(act);
+                    }
+                } else if msg.message == WM_HOOK_TRIGGER {
+                    if msg.lParam.0 != 0 {
+                        send_start_menu_suppress_key();
+                    }
+                    if let Some(act) = action_from_code(msg.wParam.0) {
+                        on_action(act);
+                    }
                 } else if msg.message == WM_REBIND_HOTKEYS {
                     while let Ok(req) = req_rx.try_recv() {
-                        let _ = UnregisterHotKey(HWND::default(), 1);
-                        let _ = UnregisterHotKey(HWND::default(), 2);
-
-                        if let Err(err) = register_hotkey_slot(1, req.primary.as_ref()) {
-                            let _ = register_hotkey_slot(1, current_primary.as_ref());
-                            let _ = register_hotkey_slot(2, current_secondary.as_ref());
-                            let _ = req.reply.send(Err(err));
-                            continue;
-                        }
-                        if let Err(err) = register_hotkey_slot(2, req.secondary.as_ref()) {
-                            let _ = UnregisterHotKey(HWND::default(), 1);
-                            let _ = register_hotkey_slot(1, current_primary.as_ref());
-                            let _ = register_hotkey_slot(2, current_secondary.as_ref());
+                        unregister_all_slots();
+                        if let Err(err) = apply_register_slots(&req.bindings) {
+                            let _ = apply_register_slots(&current);
                             let _ = req.reply.send(Err(err));
                             continue;
                         }
 
-                        current_primary = req.primary;
-                        current_secondary = req.secondary;
+                        let next_hook_cfg = LowLevelHookConfig {
+                            replace_win_shift_s: req.bindings.replace_win_shift_s,
+                            replace_print_screen: req.bindings.replace_print_screen,
+                        };
+                        if let Err(err) = sync_low_level_hook(&mut hook_slot, next_hook_cfg) {
+                            unregister_all_slots();
+                            let _ = apply_register_slots(&current);
+                            let prev_hook_cfg = LowLevelHookConfig {
+                                replace_win_shift_s: current.replace_win_shift_s,
+                                replace_print_screen: current.replace_print_screen,
+                            };
+                            let _ = sync_low_level_hook(&mut hook_slot, prev_hook_cfg);
+                            let _ = req.reply.send(Err(err));
+                            continue;
+                        }
+
+                        current = req.bindings;
                         let _ = req.reply.send(Ok(()));
                     }
                 }
             }
+
+            if let Some(hook) = hook_slot.take() {
+                let _ = UnhookWindowsHookEx(hook);
+            }
+            unregister_all_slots();
         });
 
         let thread_id = tid_rx.recv().unwrap_or(0);
@@ -1002,6 +1350,8 @@ mod platform {
 
     pub fn redraw_window_hwnd(_hwnd: isize) {}
 
+    pub fn show_window_no_activate(_hwnd: isize) {}
+
     pub fn get_all_monitors_physical() -> Vec<CaptureMonitorInfo> {
         vec![CaptureMonitorInfo {
             index: 1,
@@ -1038,28 +1388,25 @@ mod platform {
     pub struct HotkeyHandle;
 
     impl HotkeyHandle {
-        pub fn rebind(
-            &self,
-            _primary: Option<ParsedHotkey>,
-            _secondary: Option<ParsedHotkey>,
-        ) -> Result<(), String> {
+        pub fn rebind(&self, _bindings: HotkeyBindings) -> Result<(), String> {
             Ok(())
         }
     }
 
     pub fn spawn_global_hotkey_listener<F, S>(
-        _initial_primary: Option<ParsedHotkey>,
-        _initial_secondary: Option<ParsedHotkey>,
-        _on_capture: F,
+        _initial: HotkeyBindings,
+        _on_action: F,
         on_status: S,
     ) -> HotkeyHandle
     where
-        F: Fn() + Send + 'static,
+        F: Fn(HotkeyAction) + Send + 'static,
         S: FnOnce(HotkeyRegistrationResult) + Send + 'static,
     {
         on_status(HotkeyRegistrationResult {
-            primary_ok: false,
-            secondary_ok: false,
+            scroll_ok: false,
+            snap_ok: false,
+            ocr_ok: false,
+            hook_ok: false,
         });
         HotkeyHandle
     }
@@ -1074,8 +1421,8 @@ pub use platform::{
     get_hwnd_display_affinity, get_key_state_flags, get_monitor_available_logical_rect,
     get_monitor_work_rect_physical, get_scale_for_point, get_virtual_screen_bounds,
     grab_physical_rgba, is_key_pressed, redraw_window_hwnd, send_mouse_wheel_at,
-    set_hwnd_capture_excluded, spawn_global_hotkey_listener, strip_dwm_border_and_rounding,
-    HotkeyHandle,
+    set_hwnd_capture_excluded, show_window_no_activate, spawn_global_hotkey_listener,
+    strip_dwm_border_and_rounding, HotkeyHandle,
 };
 
 #[cfg(test)]
@@ -1250,5 +1597,236 @@ mod tests {
             img
         };
         assert!(has_scroll_progress(&sparse(0), &sparse(40)), "sparse page scroll");
+    }
+
+    #[test]
+    fn low_level_hook_intercepts_win_shift_s_without_repeat_or_win_s_collision() {
+        let mut state = LowLevelHookState::default();
+        let cfg = LowLevelHookConfig {
+            replace_win_shift_s: true,
+            replace_print_screen: false,
+        };
+
+        // Plain Win+S (Windows Search) must ALWAYS pass through untouched.
+        assert_eq!(
+            evaluate_low_level_hook(
+                &mut state,
+                cfg,
+                HookKeyEvent {
+                    vk: 0x53,
+                    is_key_down: true,
+                    is_injected: false,
+                    win_down: true,
+                    shift_down: false,
+                    ctrl_down: false,
+                    alt_down: false,
+                },
+            ),
+            HookDecision::PassThrough
+        );
+
+        // Injected Win+Shift+S must pass through to avoid feedback loops.
+        assert_eq!(
+            evaluate_low_level_hook(
+                &mut state,
+                cfg,
+                HookKeyEvent {
+                    vk: 0x53,
+                    is_key_down: true,
+                    is_injected: true,
+                    win_down: true,
+                    shift_down: true,
+                    ctrl_down: false,
+                    alt_down: false,
+                },
+            ),
+            HookDecision::PassThrough
+        );
+
+        // Real Win+Shift+S down triggers SnapCapture once and suppresses Start menu.
+        assert_eq!(
+            evaluate_low_level_hook(
+                &mut state,
+                cfg,
+                HookKeyEvent {
+                    vk: 0x53,
+                    is_key_down: true,
+                    is_injected: false,
+                    win_down: true,
+                    shift_down: true,
+                    ctrl_down: false,
+                    alt_down: false,
+                },
+            ),
+            HookDecision::Trigger {
+                action: HotkeyAction::SnapCapture,
+                suppress_start_menu: true,
+            }
+        );
+
+        // Auto-repeat while still held must swallow without re-firing.
+        assert_eq!(
+            evaluate_low_level_hook(
+                &mut state,
+                cfg,
+                HookKeyEvent {
+                    vk: 0x53,
+                    is_key_down: true,
+                    is_injected: false,
+                    win_down: true,
+                    shift_down: true,
+                    ctrl_down: false,
+                    alt_down: false,
+                },
+            ),
+            HookDecision::SwallowOnly
+        );
+
+        // Matching S key-up is swallowed cleanly and resets held state.
+        assert_eq!(
+            evaluate_low_level_hook(
+                &mut state,
+                cfg,
+                HookKeyEvent {
+                    vk: 0x53,
+                    is_key_down: false,
+                    is_injected: false,
+                    win_down: true,
+                    shift_down: true,
+                    ctrl_down: false,
+                    alt_down: false,
+                },
+            ),
+            HookDecision::SwallowOnly
+        );
+
+        // Modifier key-up (LWin) must never be swallowed even if Win released before S.
+        let _ = evaluate_low_level_hook(
+            &mut state,
+            cfg,
+            HookKeyEvent {
+                vk: 0x53,
+                is_key_down: true,
+                is_injected: false,
+                win_down: true,
+                shift_down: true,
+                ctrl_down: false,
+                alt_down: false,
+            },
+        );
+        assert_eq!(
+            evaluate_low_level_hook(
+                &mut state,
+                cfg,
+                HookKeyEvent {
+                    vk: 0x5B,
+                    is_key_down: false,
+                    is_injected: false,
+                    win_down: false,
+                    shift_down: true,
+                    ctrl_down: false,
+                    alt_down: false,
+                },
+            ),
+            HookDecision::PassThrough
+        );
+        assert!(!state.win_shift_s_held);
+    }
+
+    #[test]
+    fn low_level_hook_intercepts_bare_print_screen_only_when_enabled() {
+        let mut state = LowLevelHookState::default();
+        let disabled = LowLevelHookConfig::default();
+        assert_eq!(
+            evaluate_low_level_hook(
+                &mut state,
+                disabled,
+                HookKeyEvent {
+                    vk: 0x2C,
+                    is_key_down: true,
+                    is_injected: false,
+                    win_down: false,
+                    shift_down: false,
+                    ctrl_down: false,
+                    alt_down: false,
+                },
+            ),
+            HookDecision::PassThrough
+        );
+
+        let enabled = LowLevelHookConfig {
+            replace_win_shift_s: false,
+            replace_print_screen: true,
+        };
+        // Alt+PrintScreen still passes through.
+        assert_eq!(
+            evaluate_low_level_hook(
+                &mut state,
+                enabled,
+                HookKeyEvent {
+                    vk: 0x2C,
+                    is_key_down: true,
+                    is_injected: false,
+                    win_down: false,
+                    shift_down: false,
+                    ctrl_down: false,
+                    alt_down: true,
+                },
+            ),
+            HookDecision::PassThrough
+        );
+
+        // Bare PrintScreen triggers SnapCapture, repeats swallow, key-up swallows.
+        assert_eq!(
+            evaluate_low_level_hook(
+                &mut state,
+                enabled,
+                HookKeyEvent {
+                    vk: 0x2C,
+                    is_key_down: true,
+                    is_injected: false,
+                    win_down: false,
+                    shift_down: false,
+                    ctrl_down: false,
+                    alt_down: false,
+                },
+            ),
+            HookDecision::Trigger {
+                action: HotkeyAction::SnapCapture,
+                suppress_start_menu: false,
+            }
+        );
+        assert_eq!(
+            evaluate_low_level_hook(
+                &mut state,
+                enabled,
+                HookKeyEvent {
+                    vk: 0x2C,
+                    is_key_down: true,
+                    is_injected: false,
+                    win_down: false,
+                    shift_down: false,
+                    ctrl_down: false,
+                    alt_down: false,
+                },
+            ),
+            HookDecision::SwallowOnly
+        );
+        assert_eq!(
+            evaluate_low_level_hook(
+                &mut state,
+                enabled,
+                HookKeyEvent {
+                    vk: 0x2C,
+                    is_key_down: false,
+                    is_injected: false,
+                    win_down: false,
+                    shift_down: false,
+                    ctrl_down: false,
+                    alt_down: false,
+                },
+            ),
+            HookDecision::SwallowOnly
+        );
     }
 }

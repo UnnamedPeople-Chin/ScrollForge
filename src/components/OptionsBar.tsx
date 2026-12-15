@@ -37,11 +37,13 @@ interface OptionsBarProps {
   shape: ShapeKind;
   hasSelection: boolean;
   hasPendingCrop: boolean;
+  canResetCrop?: boolean;
   ocrBusy?: boolean;
   onColorChange: (color: string) => void;
   onSizeChange: (size: number) => void;
   onShapeChange: (shape: ShapeKind) => void;
   onDeleteSelected: () => void;
+  onResetCrop?: () => void;
   onCancelCrop: () => void;
   onApplyCrop: () => void;
   onExtractFullText?: () => void;
@@ -55,11 +57,13 @@ export function OptionsBar({
   shape,
   hasSelection,
   hasPendingCrop,
+  canResetCrop = false,
   ocrBusy = false,
   onColorChange,
   onSizeChange,
   onShapeChange,
   onDeleteSelected,
+  onResetCrop,
   onCancelCrop,
   onApplyCrop,
   onExtractFullText,
@@ -188,8 +192,8 @@ export function OptionsBar({
           {tool === "crop" && (
             <span className="hint">
               {hasPendingCrop
-                ? "Double-click or press Enter to apply crop, Esc to cancel"
-                : "Drag across canvas to define the crop bounds"}
+                ? "Drag corners or edges to adjust, drag inside to move, Enter to apply"
+                : "Drag corners or edges to trim, or drag across canvas to draw a region"}
             </span>
           )}
           {tool === "ocr" && (
@@ -213,15 +217,25 @@ export function OptionsBar({
             </button>
           )}
 
-          {tool === "crop" && hasPendingCrop && (
+          {tool === "crop" && (
             <>
+              {canResetCrop && onResetCrop && (
+                <button type="button" className="opt-btn" onClick={onResetCrop}>
+                  <span>Reset</span>
+                </button>
+              )}
               <button type="button" className="opt-btn" onClick={onCancelCrop}>
                 <span>Cancel</span>
                 <kbd className="kbd" aria-hidden="true">
                   Esc
                 </kbd>
               </button>
-              <button type="button" className="opt-btn pri" onClick={onApplyCrop}>
+              <button
+                type="button"
+                className="opt-btn pri"
+                disabled={!hasPendingCrop}
+                onClick={onApplyCrop}
+              >
                 <span>Apply Crop</span>
                 <kbd className="kbd kbd-onacc" aria-hidden="true">
                   ↵

@@ -11,6 +11,7 @@ import {
   RegionSelectorView,
 } from "./components/OverlayViews";
 import { OcrModal, type OcrModalState } from "./components/OcrModal";
+import { QuickToastView } from "./components/QuickToastView";
 import { SeamsPanel } from "./components/SeamsPanel";
 import { SettingsModal } from "./components/SettingsModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
@@ -33,6 +34,7 @@ import {
   createDocument,
   exportCompositePngBase64,
   exportRegionPngBase64,
+  getActiveRect,
   getOutputSize,
   MAX_CANVAS_AREA,
   MAX_CANVAS_SIDE,
@@ -44,6 +46,7 @@ import {
   undoDocument,
   zoomStep,
 } from "./lib/documentModel";
+import { isFullRect } from "./lib/cropHandles";
 import { matchesHotkeyEvent } from "./lib/hotkeys";
 import { useAnimatedMount } from "./lib/motion";
 import {
@@ -83,6 +86,7 @@ import type {
   AiSlicesCopyMode,
   AnnotationItem,
   AppSettings,
+  CaptureActionMode,
   CaptureCompletedPayload,
   CropRect,
   DocumentSnapshot,
@@ -133,7 +137,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   tray_click_action: "menu",
   launch_on_startup: false,
   capture_hotkey: "F9",
-  capture_hotkey_alt: "Ctrl+Alt+S",
+  capture_hotkey_alt: "F8",
+  ocr_hotkey: "Ctrl+Alt+O",
+  replace_win_shift_s: false,
+  replace_print_screen: false,
+  snap_after_capture: "studio",
   check_updates_on_startup: true,
   auto_update_mode: "auto_download",
 };
@@ -171,7 +179,7 @@ function pathBasename(p: string): string {
 const TOOL_FOOTER_HINTS: Record<ToolId, string> = {
   select: "Ready · click an annotation to select",
   pan: "Ready · drag or hold Space to pan",
-  crop: "Crop · drag to select, Enter to apply",
+  crop: "Crop · drag corners or edges to adjust, or drag to draw, Enter to apply",
   ocr: "OCR · drag an area or click Extract full image",
   blur: "Blur · drag over sensitive areas",
   highlight: "Highlight · hold Shift for straight line",
@@ -212,7 +220,7 @@ function StudioApp() {
   const [restitching, setRestitching] = useState<boolean>(false);
   const [ocrModal, setOcrModal] = useState<OcrModalState>(EMPTY_OCR_MODAL);
   const [recentCaptures, setRecentCaptures] = useState<RecentCaptureEntry[]>([]);
-  const [appVersion, setAppVersion] = useState<string>("0.5.11");
+  const [appVersion, setAppVersion] = useState<string>("0.5.12");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -739,6 +747,7 @@ function StudioApp() {
     };
 
     const syncLatest = () => {
+      setCapturing(false);
       if (!isTauriRuntime()) return;
       void takeLatestCapture()
         .then((payload) => {
@@ -860,19 +869,22 @@ function StudioApp() {
     [loadImagePayload, pushToast],
   );
 
-  const handleCapture = useCallback(async () => {
-    setCapturing(true);
-    try {
-      await beginRegionSelection();
-    } catch (err) {
-      setCapturing(false);
-      pushToast({
-        kind: "error",
-        message: "Couldn't start capture",
-        subtitle: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }, [pushToast]);
+  const handleCapture = useCallback(
+    async (mode?: CaptureActionMode) => {
+      setCapturing(true);
+      try {
+        await beginRegionSelection(mode);
+      } catch (err) {
+        setCapturing(false);
+        pushToast({
+          kind: "error",
+          message: "Couldn't start capture",
+          subtitle: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
 
   const handleOpen = useCallback(async () => {
     if (!isTauriRuntime()) {
@@ -1475,6 +1487,12 @@ function StudioApp() {
 
   const handleApplyCrop = useCallback(
     (crop: CropRect) => {
+      const curDoc = docRef.current;
+      if (curDoc && isFullRect(crop, getActiveRect(curDoc))) {
+        setPendingCrop(null);
+        setTool("select");
+        return;
+      }
       let cropErr: string | null = null;
       setDoc((prev) => {
         if (!prev) return prev;
@@ -1529,7 +1547,12 @@ function StudioApp() {
 
   const selectToolSafe = useCallback((nextTool: ToolId) => {
     setTool(nextTool);
-    if (nextTool !== "crop") setPendingCrop(null);
+    if (nextTool === "crop") {
+      const curDoc = docRef.current;
+      setPendingCrop(curDoc ? getActiveRect(curDoc) : null);
+    } else {
+      setPendingCrop(null);
+    }
     if (nextTool !== "select") setSelectedId(null);
   }, []);
 
@@ -1562,13 +1585,22 @@ function StudioApp() {
       }
 
       const activeSettings = settingsRef.current;
+      if (matchesHotkeyEvent(e, activeSettings.capture_hotkey)) {
+        e.preventDefault();
+        void handleCapture("scroll");
+        return;
+      }
       if (
-        matchesHotkeyEvent(e, activeSettings.capture_hotkey) ||
-        (activeSettings.capture_hotkey_alt &&
-          matchesHotkeyEvent(e, activeSettings.capture_hotkey_alt))
+        activeSettings.capture_hotkey_alt &&
+        matchesHotkeyEvent(e, activeSettings.capture_hotkey_alt)
       ) {
         e.preventDefault();
-        void handleCapture();
+        void handleCapture("snap");
+        return;
+      }
+      if (activeSettings.ocr_hotkey && matchesHotkeyEvent(e, activeSettings.ocr_hotkey)) {
+        e.preventDefault();
+        void handleCapture("ocr");
         return;
       }
 
@@ -1643,7 +1675,10 @@ function StudioApp() {
         e.preventDefault();
         handleApplyCrop(pendingCrop);
       } else if (e.key === "Escape") {
-        if (pendingCrop) setPendingCrop(null);
+        if (tool === "crop" || pendingCrop) {
+          setPendingCrop(null);
+          setTool("select");
+        }
         if (selectedId) setSelectedId(null);
       }
     };
@@ -1691,6 +1726,10 @@ function StudioApp() {
     tool,
   ]);
 
+  const activeRect = doc ? getActiveRect(doc) : null;
+  const hasTrimmedCrop = Boolean(
+    tool === "crop" && pendingCrop && activeRect && !isFullRect(pendingCrop, activeRect),
+  );
   const outSize = doc ? getOutputSize(doc) : null;
   const telemetryText =
     doc && outSize
@@ -1785,15 +1824,22 @@ function StudioApp() {
         size={size}
         shape={shape}
         hasSelection={Boolean(selectedId)}
-        hasPendingCrop={Boolean(pendingCrop)}
+        hasPendingCrop={hasTrimmedCrop}
+        canResetCrop={hasTrimmedCrop}
         ocrBusy={ocrModal.loading}
         onColorChange={setColor}
         onSizeChange={setSize}
         onShapeChange={setShape}
         onDeleteSelected={handleDeleteSelected}
-        onCancelCrop={() => setPendingCrop(null)}
+        onResetCrop={() => {
+          if (doc) setPendingCrop(getActiveRect(doc));
+        }}
+        onCancelCrop={() => {
+          setPendingCrop(null);
+          setTool("select");
+        }}
         onApplyCrop={() => {
-          if (pendingCrop) handleApplyCrop(pendingCrop);
+          if (pendingCrop && hasTrimmedCrop) handleApplyCrop(pendingCrop);
         }}
         onExtractFullText={() => void runOcrExtraction()}
       />
@@ -1995,6 +2041,9 @@ function StudioApp() {
         open={shortcutsOpen}
         captureHotkey={settingsState.capture_hotkey}
         captureHotkeyAlt={settingsState.capture_hotkey_alt}
+        ocrHotkey={settingsState.ocr_hotkey}
+        replaceWinShiftS={settingsState.replace_win_shift_s}
+        replacePrintScreen={settingsState.replace_print_screen}
         onClose={() => setShortcutsOpen(false)}
       />
 
@@ -2025,6 +2074,7 @@ export function App() {
   if (hash === "#/capture-hud") return <CaptureHudView />;
   if (hash.startsWith("#/capture-countdown")) return <CaptureCountdownView />;
   if (hash === "#/tray-menu") return <TrayMenuView />;
+  if (hash === "#/quick-toast") return <QuickToastView />;
   if (hash.startsWith("#/pin")) return <PinnedWindowView />;
   return <StudioApp />;
 }

@@ -2,6 +2,7 @@ import type {
   AiSlicesCopyMode,
   AiSlicesResult,
   AppSettings,
+  CaptureActionMode,
   CaptureCompletedPayload,
   CaptureProgressPayload,
   ImagePayload,
@@ -10,6 +11,8 @@ import type {
   QuickCopyMode,
   QuickExportFormat,
   QuickExportResult,
+  QuickToastAction,
+  QuickToastPayload,
   RecentCaptureEntry,
   SelectionPayload,
   SelectorBackdropPayload,
@@ -57,7 +60,11 @@ export async function getSettings(): Promise<AppSettings> {
       tray_click_action: "menu",
       launch_on_startup: false,
       capture_hotkey: "F9",
-      capture_hotkey_alt: "Ctrl+Alt+S",
+      capture_hotkey_alt: "F8",
+      ocr_hotkey: "Ctrl+Alt+O",
+      replace_win_shift_s: false,
+      replace_print_screen: false,
+      snap_after_capture: "studio",
       check_updates_on_startup: true,
       auto_update_mode: "auto_download",
     };
@@ -159,11 +166,11 @@ function buildMockSelectorBackdrop(): SelectorBackdropPayload {
   };
 }
 
-export async function beginRegionSelection(): Promise<void> {
+export async function beginRegionSelection(mode?: CaptureActionMode): Promise<void> {
   if (!isTauriRuntime()) {
     throw new Error("Screen capture requires the ScrollForge desktop window.");
   }
-  await tauriInvoke<void>("begin_region_selection");
+  await tauriInvoke<void>("begin_region_selection", mode ? { mode } : {});
 }
 
 export async function delayRegionSelection(delaySecs: number): Promise<void> {
@@ -195,6 +202,32 @@ export async function instantCaptureRegion(
     throw new Error("Instant screen capture requires the ScrollForge desktop window.");
   }
   return tauriInvoke<CaptureCompletedPayload>("instant_capture_region", { selection });
+}
+
+export async function quickOcrRegion(selection: SelectionPayload): Promise<OcrExtractResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("Quick OCR requires the ScrollForge desktop window.");
+  }
+  return tauriInvoke<OcrExtractResult>("quick_ocr_region", { selection });
+}
+
+export async function getQuickToastState(): Promise<QuickToastPayload | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return tauriInvoke<QuickToastPayload | null>("get_quick_toast_state");
+}
+
+export async function closeQuickToast(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>("close_quick_toast");
+}
+
+export async function runQuickToastAction(
+  action: QuickToastAction,
+): Promise<QuickToastPayload | null> {
+  if (!isTauriRuntime()) return null;
+  return tauriInvoke<QuickToastPayload | null>("run_quick_toast_action", { action });
 }
 
 export async function takeLatestCapture(): Promise<CaptureCompletedPayload | null> {
@@ -484,13 +517,13 @@ export async function clearRecentCaptures(): Promise<void> {
 
 export async function getAppVersion(): Promise<string> {
   if (!isTauriRuntime()) {
-    return "0.5.11";
+    return "0.5.12";
   }
   try {
     const { getVersion } = await import("@tauri-apps/api/app");
     return await getVersion();
   } catch {
-    return "0.5.11";
+    return "0.5.12";
   }
 }
 
@@ -519,8 +552,11 @@ export async function getTrayMenuState(): Promise<TrayMenuStatePayload> {
       direction: "up",
       theme: saved === "light" ? "light" : "dark",
       capture_hotkey: "F9",
-      capture_hotkey_alt: "Ctrl+Alt+S",
-      version: "0.5.11",
+      capture_hotkey_alt: "F8",
+      ocr_hotkey: "Ctrl+Alt+O",
+      replace_win_shift_s: false,
+      replace_print_screen: false,
+      version: "0.5.12",
       update_version: null,
       update_ready: false,
     };

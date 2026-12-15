@@ -12,6 +12,7 @@ import type {
   AppSettings,
   AutoScrollSpeed,
   AutoUpdateMode,
+  SnapAfterCapture,
   TrayClickAction,
   UpdateInfo,
   UpdateStatus,
@@ -62,6 +63,11 @@ const UPDATE_MODE_OPTIONS: Array<{ value: AutoUpdateMode; label: string }> = [
   { value: "manual", label: "Manual" },
 ];
 
+const SNAP_AFTER_OPTIONS: Array<{ value: SnapAfterCapture; label: string }> = [
+  { value: "studio", label: "Open in Studio" },
+  { value: "quick_copy", label: "Quick Copy" },
+];
+
 const UPDATE_NOTE_KIND_LABELS: Record<ChangeKind, string> = {
   new: "New",
   improved: "Improved",
@@ -94,15 +100,21 @@ export function SettingsModal({
   onOpenChangelog,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
-  const [recordingTarget, setRecordingTarget] = useState<"primary" | "secondary" | null>(null);
+  const [recordingTarget, setRecordingTarget] = useState<"scroll" | "snap" | "ocr" | null>(null);
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const updatesRef = useRef<HTMLDivElement>(null);
   const speedSegRef = useRef<HTMLDivElement>(null);
+  const snapAfterSegRef = useRef<HTMLDivElement>(null);
   const traySegRef = useRef<HTMLDivElement>(null);
   const updateModeSegRef = useRef<HTMLDivElement>(null);
   const modalMount = useAnimatedMount(open, 150);
   const speedPill = useSlidingIndicator(speedSegRef, draft.auto_scroll_speed, modalMount.mounted);
+  const snapAfterPill = useSlidingIndicator(
+    snapAfterSegRef,
+    draft.snap_after_capture,
+    modalMount.mounted,
+  );
   const trayPill = useSlidingIndicator(traySegRef, draft.tray_click_action, modalMount.mounted);
   const updateModePill = useSlidingIndicator(
     updateModeSegRef,
@@ -145,18 +157,32 @@ export function SettingsModal({
           setHotkeyError(parsed.error);
           return;
         }
-        if (recordingTarget === "primary") {
-          if (draft.capture_hotkey_alt.toLowerCase() === parsed.spec.toLowerCase()) {
-            setHotkeyError("Primary and secondary capture hotkeys must differ.");
-            return;
-          }
+        const normalizedSpec = parsed.spec.toLowerCase();
+        if (normalizedSpec === "shift+win+s") {
+          setHotkeyError("Use the Replace Win+Shift+S switch below instead.");
+          return;
+        }
+        if (draft.replace_print_screen && normalizedSpec === "printscreen") {
+          setHotkeyError("PrintScreen is already handled by the Replace PrintScreen switch.");
+          return;
+        }
+        const otherKeys = [
+          recordingTarget !== "scroll" ? draft.capture_hotkey : "",
+          recordingTarget !== "snap" ? draft.capture_hotkey_alt : "",
+          recordingTarget !== "ocr" ? draft.ocr_hotkey : "",
+        ]
+          .map((k) => k.trim().toLowerCase())
+          .filter(Boolean);
+        if (otherKeys.includes(normalizedSpec)) {
+          setHotkeyError("Scroll, Snap, and Quick OCR hotkeys must differ.");
+          return;
+        }
+        if (recordingTarget === "scroll") {
           setDraft((prev) => ({ ...prev, capture_hotkey: parsed.spec }));
-        } else {
-          if (draft.capture_hotkey.toLowerCase() === parsed.spec.toLowerCase()) {
-            setHotkeyError("Secondary hotkey must differ from primary hotkey.");
-            return;
-          }
+        } else if (recordingTarget === "snap") {
           setDraft((prev) => ({ ...prev, capture_hotkey_alt: parsed.spec }));
+        } else {
+          setDraft((prev) => ({ ...prev, ocr_hotkey: parsed.spec }));
         }
         setRecordingTarget(null);
         setHotkeyError(null);
@@ -171,7 +197,15 @@ export function SettingsModal({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [draft.capture_hotkey, draft.capture_hotkey_alt, onClose, open, recordingTarget]);
+  }, [
+    draft.capture_hotkey,
+    draft.capture_hotkey_alt,
+    draft.ocr_hotkey,
+    draft.replace_print_screen,
+    onClose,
+    open,
+    recordingTarget,
+  ]);
 
   if (!modalMount.mounted) return null;
 
@@ -330,6 +364,42 @@ export function SettingsModal({
 
           <div className="setting-row">
             <div>
+              <div className="setting-label">After Snap capture</div>
+              <div className="setting-desc">Open Studio editor or copy with a mini toast</div>
+            </div>
+            <div
+              ref={snapAfterSegRef}
+              className="shape-seg"
+              data-pill-ready={snapAfterPill.ready ? "true" : undefined}
+              role="radiogroup"
+              aria-label="After Snap capture"
+            >
+              {snapAfterPill.ready && snapAfterPill.style && (
+                <span
+                  className={`sliding-pill ${snapAfterPill.animated ? "is-animated" : ""}`}
+                  style={snapAfterPill.style}
+                  aria-hidden="true"
+                />
+              )}
+              {SNAP_AFTER_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="radio"
+                  data-pill-key={opt.value}
+                  aria-checked={draft.snap_after_capture === opt.value}
+                  className={draft.snap_after_capture === opt.value ? "on" : ""}
+                  style={{ width: "auto", padding: "0 9px", whiteSpace: "nowrap" }}
+                  onClick={() => setDraft((prev) => ({ ...prev, snap_after_capture: opt.value }))}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <div>
               <div className="setting-label">Tray icon left-click</div>
               <div className="setting-desc">Action when clicking the system tray icon</div>
             </div>
@@ -396,7 +466,8 @@ export function SettingsModal({
                   setDraft((prev) => ({
                     ...prev,
                     capture_hotkey: "F9",
-                    capture_hotkey_alt: "Ctrl+Alt+S",
+                    capture_hotkey_alt: "F8",
+                    ocr_hotkey: "Ctrl+Alt+O",
                   }));
                 }}
               >
@@ -405,47 +476,78 @@ export function SettingsModal({
             </div>
             <div className="shortcut-grid">
               <div className="shortcut-item">
-                <span>Primary capture</span>
+                <span>Scroll capture</span>
                 <span className="flex items-center gap-1.5">
                   <kbd className="kbd">{draft.capture_hotkey}</kbd>
                   <button
                     type="button"
-                    aria-label="Change primary capture hotkey"
-                    className={`opt-btn sm ${recordingTarget === "primary" ? "pri" : ""}`}
+                    aria-label="Change scroll capture hotkey"
+                    className={`opt-btn sm ${recordingTarget === "scroll" ? "pri" : ""}`}
                     onClick={() => {
                       setHotkeyError(null);
-                      setRecordingTarget((cur) => (cur === "primary" ? null : "primary"));
+                      setRecordingTarget((cur) => (cur === "scroll" ? null : "scroll"));
                     }}
                   >
-                    {recordingTarget === "primary" ? "Press shortcut..." : "Change"}
+                    {recordingTarget === "scroll" ? "Press shortcut..." : "Change"}
                   </button>
                 </span>
               </div>
 
               <div className="shortcut-item">
-                <span>Secondary capture</span>
+                <span>Snap capture</span>
                 <span className="flex items-center gap-1.5">
                   <kbd className="kbd">{draft.capture_hotkey_alt || "Disabled"}</kbd>
                   <button
                     type="button"
-                    aria-label="Change secondary capture hotkey"
-                    className={`opt-btn sm ${recordingTarget === "secondary" ? "pri" : ""}`}
+                    aria-label="Change snap capture hotkey"
+                    className={`opt-btn sm ${recordingTarget === "snap" ? "pri" : ""}`}
                     onClick={() => {
                       setHotkeyError(null);
-                      setRecordingTarget((cur) => (cur === "secondary" ? null : "secondary"));
+                      setRecordingTarget((cur) => (cur === "snap" ? null : "snap"));
                     }}
                   >
-                    {recordingTarget === "secondary" ? "Press shortcut..." : "Change"}
+                    {recordingTarget === "snap" ? "Press shortcut..." : "Change"}
                   </button>
                   <button
                     type="button"
                     className="opt-btn sm"
-                    aria-label="Clear secondary capture hotkey"
+                    aria-label="Clear snap capture hotkey"
                     disabled={!draft.capture_hotkey_alt}
                     onClick={() => {
                       setRecordingTarget(null);
                       setHotkeyError(null);
                       setDraft((prev) => ({ ...prev, capture_hotkey_alt: "" }));
+                    }}
+                  >
+                    Clear
+                  </button>
+                </span>
+              </div>
+
+              <div className="shortcut-item">
+                <span>Quick OCR</span>
+                <span className="flex items-center gap-1.5">
+                  <kbd className="kbd">{draft.ocr_hotkey || "Disabled"}</kbd>
+                  <button
+                    type="button"
+                    aria-label="Change quick OCR hotkey"
+                    className={`opt-btn sm ${recordingTarget === "ocr" ? "pri" : ""}`}
+                    onClick={() => {
+                      setHotkeyError(null);
+                      setRecordingTarget((cur) => (cur === "ocr" ? null : "ocr"));
+                    }}
+                  >
+                    {recordingTarget === "ocr" ? "Press shortcut..." : "Change"}
+                  </button>
+                  <button
+                    type="button"
+                    className="opt-btn sm"
+                    aria-label="Clear quick OCR hotkey"
+                    disabled={!draft.ocr_hotkey}
+                    onClick={() => {
+                      setRecordingTarget(null);
+                      setHotkeyError(null);
+                      setDraft((prev) => ({ ...prev, ocr_hotkey: "" }));
                     }}
                   >
                     Clear
@@ -466,6 +568,67 @@ export function SettingsModal({
                 <kbd className="kbd">Ctrl+Shift+C</kbd>
               </div>
             </div>
+
+            <div className="setting-row" style={{ marginTop: 4 }}>
+              <div>
+                <div className="setting-label">Replace Win + Shift + S</div>
+                <div className="setting-desc">
+                  Open Snap capture instead of Windows Snipping Tool (normal windows)
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draft.replace_win_shift_s}
+                aria-label="Replace Win+Shift+S"
+                className={`switch-btn ${draft.replace_win_shift_s ? "on" : ""}`}
+                onClick={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    replace_win_shift_s: !prev.replace_win_shift_s,
+                  }))
+                }
+              >
+                <span className="switch-knob" />
+              </button>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div className="setting-label">Replace PrintScreen key</div>
+                <div className="setting-desc">
+                  Open Snap capture when pressing PrintScreen without modifiers
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draft.replace_print_screen}
+                aria-label="Replace PrintScreen key"
+                className={`switch-btn ${draft.replace_print_screen ? "on" : ""}`}
+                onClick={() => {
+                  setHotkeyError(null);
+                  setDraft((prev) => {
+                    const nextVal = !prev.replace_print_screen;
+                    return {
+                      ...prev,
+                      replace_print_screen: nextVal,
+                      capture_hotkey_alt:
+                        nextVal && prev.capture_hotkey_alt.toLowerCase() === "printscreen"
+                          ? ""
+                          : prev.capture_hotkey_alt,
+                      ocr_hotkey:
+                        nextVal && prev.ocr_hotkey.toLowerCase() === "printscreen"
+                          ? ""
+                          : prev.ocr_hotkey,
+                    };
+                  });
+                }}
+              >
+                <span className="switch-knob" />
+              </button>
+            </div>
+
             {displayHotkeyError && (
               <div className="setting-error" role="alert">
                 {displayHotkeyError}

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { CaptureCountdownView, CaptureHudView, RegionSelectorView } from "../components/OverlayViews";
+import { QuickToastView } from "../components/QuickToastView";
 import { ToastStack } from "../components/Toast";
 import { TrayMenuView } from "../components/TrayMenuView";
 import { LAST_SEEN_VERSION_KEY } from "../lib/changelog";
@@ -39,6 +40,11 @@ describe("ScrollForge Studio App", () => {
     fireEvent.click(fastBtn);
     expect(fastBtn).toHaveAttribute("aria-checked", "true");
 
+    // After Snap capture option: Open in Studio vs Quick Copy.
+    const quickCopyRadio = screen.getByRole("radio", { name: "Quick Copy" });
+    fireEvent.click(quickCopyRadio);
+    expect(quickCopyRadio).toHaveAttribute("aria-checked", "true");
+
     const openMenuTrayBtn = screen.getByRole("radio", { name: "Open menu" });
     const captureTrayBtn = screen.getByRole("radio", { name: "Capture" });
     const openStudioTrayBtn = screen.getByRole("radio", { name: "Open Studio" });
@@ -52,19 +58,32 @@ describe("ScrollForge Studio App", () => {
     fireEvent.click(startupSwitch);
     expect(startupSwitch).toHaveAttribute("aria-checked", "true");
 
-    // Hotkey rebinding in Settings: record Ctrl+Shift+X, cancel with Esc, reset to defaults.
-    const changePrimaryBtn = screen.getByRole("button", { name: "Change primary capture hotkey" });
-    fireEvent.click(changePrimaryBtn);
+    // Hotkey rebinding in Settings: record Ctrl+Shift+X, reject Win+Shift+S with switch hint, reset to defaults.
+    const changeScrollBtn = screen.getByRole("button", { name: "Change scroll capture hotkey" });
+    fireEvent.click(changeScrollBtn);
     expect(screen.getByText("Press shortcut...")).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
 
-    fireEvent.click(changePrimaryBtn);
+    fireEvent.click(changeScrollBtn);
+    fireEvent.keyDown(window, { key: "s", code: "KeyS", metaKey: true, shiftKey: true });
+    expect(screen.getByText(/Replace Win\+Shift\+S switch/i)).toBeInTheDocument();
+
     fireEvent.keyDown(window, { key: "x", code: "KeyX", ctrlKey: true, shiftKey: true });
     expect(screen.getByText("Ctrl+Shift+X")).toBeInTheDocument();
 
+    const winShiftSSwitch = screen.getByRole("switch", { name: "Replace Win+Shift+S" });
+    fireEvent.click(winShiftSSwitch);
+    expect(winShiftSSwitch).toHaveAttribute("aria-checked", "true");
+
+    const prtScSwitch = screen.getByRole("switch", { name: "Replace PrintScreen key" });
+    fireEvent.click(prtScSwitch);
+    expect(prtScSwitch).toHaveAttribute("aria-checked", "true");
+
     fireEvent.click(screen.getByRole("button", { name: "Reset hotkeys" }));
     expect(screen.getAllByText("F9").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("F8")).toBeInTheDocument();
+    expect(screen.getByText("Ctrl+Alt+O")).toBeInTheDocument();
 
     // Updates section controls
     const autoDownloadBtn = screen.getByRole("radio", { name: "Auto-download" });
@@ -299,40 +318,50 @@ describe("ScrollForge Studio App", () => {
       direction: "up",
       theme: "dark",
       capture_hotkey: "F9",
-      capture_hotkey_alt: "Ctrl+Alt+S",
-      version: "0.5.7",
-      update_version: "0.5.8",
+      capture_hotkey_alt: "F8",
+      ocr_hotkey: "Ctrl+Alt+O",
+      replace_win_shift_s: true,
+      replace_print_screen: false,
+      version: "0.5.12",
+      update_version: "0.5.13",
       update_ready: true,
     });
     try {
       render(<TrayMenuView />);
       expect(
-        await screen.findByRole("menuitem", { name: /Restart to update v0\.5\.8/i }),
+        await screen.findByRole("menuitem", { name: /Restart to update v0\.5\.13/i }),
       ).toBeInTheDocument();
+      expect(screen.getByText("Win+Shift+S")).toBeInTheDocument();
     } finally {
       spy.mockRestore();
     }
   });
 
-  it("renders TrayMenuView with all actions, keyboard navigation, and theme toggle", async () => {
+  it("renders TrayMenuView with separate Scroll, Snap, OCR actions, keyboard navigation, and theme toggle", async () => {
     render(<TrayMenuView />);
 
     const menu = screen.getByRole("menu", { name: "ScrollForge tray menu" });
     expect(menu).toBeInTheDocument();
-    const captureItem = screen.getByRole("menuitem", { name: /Capture Area \/ Scroll/i });
+    const scrollItem = screen.getByRole("menuitem", { name: /Scroll Capture/i });
+    const snapItem = screen.getByRole("menuitem", { name: /Snap Capture/i });
+    const ocrItem = screen.getByRole("menuitem", { name: /Quick OCR/i });
     const studioItem = screen.getByRole("menuitem", { name: /Open Studio/i });
     const folderItem = screen.getByRole("menuitem", { name: /Open export folder/i });
     const settingsItem = screen.getByRole("menuitem", { name: /Settings/i });
     const quitItem = screen.getByRole("menuitem", { name: /Quit ScrollForge/i });
-    expect(captureItem).toBeInTheDocument();
+    expect(scrollItem).toBeInTheDocument();
+    expect(snapItem).toBeInTheDocument();
+    expect(ocrItem).toBeInTheDocument();
     expect(studioItem).toBeInTheDocument();
     expect(folderItem).toBeInTheDocument();
     expect(settingsItem).toBeInTheDocument();
     expect(quitItem).toBeInTheDocument();
 
-    captureItem.focus();
+    scrollItem.focus();
     fireEvent.keyDown(menu, { key: "ArrowDown" });
-    expect(document.activeElement).toBe(studioItem);
+    expect(document.activeElement).toBe(snapItem);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(ocrItem);
     fireEvent.keyDown(menu, { key: "End" });
     expect(document.activeElement).toBe(quitItem);
 
@@ -402,21 +431,23 @@ describe("ScrollForge Studio App", () => {
   });
 
   it("auto-opens What's New dialog once after an update and toggles earlier releases", async () => {
-    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.10");
+    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.11");
     render(<App />);
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(screen.getByText("Updated from v0.5.10")).toBeInTheDocument();
+    expect(screen.getByText("Updated from v0.5.11")).toBeInTheDocument();
     expect(
-      screen.getByText("Blank White Window Fix & WebView2 Surface Recovery"),
+      screen.getByText(
+        "Dedicated Mode Hotkeys, Win+Shift+S Takeover, Quick Copy Toast, Quick OCR & Hybrid Crop",
+      ),
     ).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.11");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.12");
 
     const toggleBtn = screen.getByRole("button", { name: /Show earlier releases/i });
     fireEvent.click(toggleBtn);
     expect(
-      screen.getByText("Auto-Stop at Scroll End, Window Header Stitch Fix & Visible Snap Shortcut"),
+      screen.getByText("Blank White Window Fix & WebView2 Surface Recovery"),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Got it/i }));
@@ -431,7 +462,7 @@ describe("ScrollForge Studio App", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.11");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.12");
   });
 
   it("renders RegionSelectorView with target modes, scroll/snap switch, and keyboard switching", async () => {
@@ -610,5 +641,102 @@ describe("ScrollForge Studio App", () => {
     expect(screen.getByText("Capturing in 5s")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Cancel/i })).toBeInTheDocument();
     window.location.hash = "";
+  });
+
+  it("honors initial_action from backdrop, shows cursor mode badge, and invokes quickOcrRegion in OCR mode", async () => {
+    const backdropSpy = vi.spyOn(tauriApi, "getSelectorBackdrop").mockResolvedValueOnce({
+      image_base64: "",
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      windows: [],
+      monitors: [],
+      last_region: null,
+      initial_action: "snap",
+    });
+    const ocrSpy = vi.spyOn(tauriApi, "quickOcrRegion").mockResolvedValueOnce({
+      text: "Hello OCR",
+      lines: 1,
+      chars: 9,
+      language: "en-US",
+    });
+    try {
+      const { container } = render(<RegionSelectorView />);
+      const snapRadio = await screen.findByRole("radio", { name: /Snap/i });
+      const ocrRadio = screen.getByRole("radio", { name: /OCR/i });
+      await waitFor(() => {
+        expect(snapRadio).toHaveAttribute("aria-checked", "true");
+      });
+
+      // Moving mouse in region mode displays cursor loupe with active SNAP badge.
+      fireEvent.mouseMove(window, { clientX: 300, clientY: 300 });
+      expect(document.querySelector(".selector-mode-tag.is-snap")).toBeInTheDocument();
+
+      // Pressing O switches to OCR mode and updates the cursor badge.
+      fireEvent.keyDown(window, { key: "o" });
+      expect(ocrRadio).toHaveAttribute("aria-checked", "true");
+      expect(document.querySelector(".selector-mode-tag.is-ocr")).toBeInTheDocument();
+
+      // Dragging a region in OCR mode dispatches quickOcrRegion.
+      fireEvent.mouseDown(container.firstChild as Element, { button: 0, clientX: 100, clientY: 200 });
+      fireEvent.mouseMove(window, { clientX: 360, clientY: 380 });
+      fireEvent.mouseUp(window, { button: 0, clientX: 360, clientY: 380 });
+      expect(ocrSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      ocrSpy.mockRestore();
+      backdropSpy.mockRestore();
+    }
+  });
+
+  it("renders QuickToastView for Snap Quick Copy and OCR results and invokes toast actions", async () => {
+    const stateSpy = vi.spyOn(tauriApi, "getQuickToastState").mockResolvedValueOnce({
+      seq: 1,
+      kind: "snap",
+      title: "Copied to clipboard",
+      subtitle: "1280 x 720 px · Ready to paste",
+      theme: "dark",
+      thumb_base64: "AAAA",
+      width: 1280,
+      height: 720,
+      filename: "ScrollForge_snap.png",
+      ocr_text: null,
+      ocr_lines: 0,
+      ocr_chars: 0,
+      ocr_language: null,
+      saved_path: null,
+      has_capture: true,
+    });
+    const actionSpy = vi.spyOn(tauriApi, "runQuickToastAction").mockResolvedValueOnce({
+      seq: 2,
+      kind: "ocr",
+      title: "Text copied to clipboard",
+      subtitle: "2 lines · 24 chars · en-US",
+      theme: "dark",
+      thumb_base64: "AAAA",
+      width: 1280,
+      height: 720,
+      filename: "ScrollForge_snap.png",
+      ocr_text: "Extracted line 1\nLine 2",
+      ocr_lines: 2,
+      ocr_chars: 24,
+      ocr_language: "en-US",
+      saved_path: null,
+      has_capture: true,
+    });
+
+    try {
+      render(<QuickToastView />);
+      expect(await screen.findByText("Copied to clipboard")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Edit/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Pin/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Save/i })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /^OCR$/i }));
+      expect(actionSpy).toHaveBeenCalledWith("ocr");
+      expect(await screen.findByText("Text copied to clipboard")).toBeInTheDocument();
+      expect(screen.getByText(/Extracted line 1/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Copy text/i })).toBeInTheDocument();
+    } finally {
+      actionSpy.mockRestore();
+      stateSpy.mockRestore();
+    }
   });
 });

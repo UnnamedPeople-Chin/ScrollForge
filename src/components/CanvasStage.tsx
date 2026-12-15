@@ -9,6 +9,15 @@ import {
   newAnnotationId,
   takeSnapshot,
 } from "../lib/documentModel";
+import {
+  cursorForCropHandle,
+  hitTestCropHandle,
+  isFullRect,
+  MIN_CROP_SIZE,
+  moveCropRect,
+  resizeCropRect,
+  type CropHandle,
+} from "../lib/cropHandles";
 import type {
   AnnotationItem,
   CropRect,
@@ -47,14 +56,6 @@ function clampToRect(pt: { x: number; y: number }, r: CropRect): { x: number; y:
     x: Math.max(r.x, Math.min(r.x + r.w, pt.x)),
     y: Math.max(r.y, Math.min(r.y + r.h, pt.y)),
   };
-}
-
-function isPointInRect(pt: { x: number; y: number }, r: CropRect): boolean {
-  const x0 = Math.min(r.x, r.x + r.w);
-  const y0 = Math.min(r.y, r.y + r.h);
-  const x1 = Math.max(r.x, r.x + r.w);
-  const y1 = Math.max(r.y, r.y + r.h);
-  return pt.x >= x0 && pt.x <= x1 && pt.y >= y0 && pt.y <= y1;
 }
 
 function offsetAnnotation(ann: AnnotationItem, dx: number, dy: number): AnnotationItem {
@@ -101,6 +102,7 @@ export function CanvasStage({
   const [erasingIds, setErasingIds] = useState<Set<string>>(() => new Set());
   const [isPanning, setIsPanning] = useState<boolean>(false);
   const [hoverMove, setHoverMove] = useState<boolean>(false);
+  const [cropHoverHandle, setCropHoverHandle] = useState<CropHandle | null>(null);
   const [textInput, setTextInput] = useState<{
     docX: number;
     docY: number;
@@ -108,6 +110,11 @@ export function CanvasStage({
   } | null>(null);
 
   const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const cropDragRef = useRef<{
+    handle: CropHandle;
+    startCrop: CropRect;
+    origin: { x: number; y: number };
+  } | null>(null);
   const beforeSnapRef = useRef<DocumentSnapshot | null>(null);
   const erasingIdsRef = useRef<Set<string>>(new Set());
   const committedTextRef = useRef<boolean>(false);
@@ -265,24 +272,6 @@ export function CanvasStage({
       }
     }
 
-    if (tool === "crop" && pendingCrop) {
-      const cx = Math.max(activeRect.x, Math.min(pendingCrop.x, pendingCrop.x + pendingCrop.w));
-      const cy = Math.max(activeRect.y, Math.min(pendingCrop.y, pendingCrop.y + pendingCrop.h));
-      const cw = Math.min(activeRect.x + activeRect.w - cx, Math.abs(pendingCrop.w));
-      const ch = Math.min(activeRect.y + activeRect.h - cy, Math.abs(pendingCrop.h));
-
-      ctx.save();
-      ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
-      ctx.fillRect(activeRect.x, activeRect.y, activeRect.w, cy - activeRect.y);
-      ctx.fillRect(activeRect.x, cy + ch, activeRect.w, activeRect.y + activeRect.h - (cy + ch));
-      ctx.fillRect(activeRect.x, cy, cx - activeRect.x, ch);
-      ctx.fillRect(cx + cw, cy, activeRect.x + activeRect.w - (cx + cw), ch);
-      ctx.strokeStyle = "#C9F31D";
-      ctx.lineWidth = 2 / zoom;
-      ctx.strokeRect(cx, cy, cw, ch);
-      ctx.restore();
-    }
-
     if (tool === "ocr" && draftOcr) {
       const ox = Math.max(activeRect.x, Math.min(draftOcr.x, draftOcr.x + draftOcr.w));
       const oy = Math.max(activeRect.y, Math.min(draftOcr.y, draftOcr.y + draftOcr.h));
@@ -364,6 +353,146 @@ export function CanvasStage({
         ctx.fillText(label, bx + 7, by + th / 2);
         ctx.restore();
       });
+    }
+
+    if (tool === "crop") {
+      const crop = pendingCrop ?? activeRect;
+      const cx = Math.max(activeRect.x, Math.min(crop.x, crop.x + crop.w));
+      const cy = Math.max(activeRect.y, Math.min(crop.y, crop.y + crop.h));
+      const cw = Math.min(activeRect.x + activeRect.w - cx, Math.abs(crop.w));
+      const ch = Math.min(activeRect.y + activeRect.h - cy, Math.abs(crop.h));
+
+      const sx = (cx - activeRect.x) * zoom;
+      const sy = (cy - activeRect.y) * zoom;
+      const sw = cw * zoom;
+      const sh = ch * zoom;
+
+      ctx.save();
+      // Dim regions outside the active crop bounds
+      ctx.fillStyle = "rgba(0, 0, 0, 0.56)";
+      if (sy > 0) ctx.fillRect(0, 0, displayW, sy);
+      if (sy + sh < displayH) ctx.fillRect(0, sy + sh, displayW, displayH - (sy + sh));
+      if (sx > 0) ctx.fillRect(0, sy, sx, sh);
+      if (sx + sw < displayW) ctx.fillRect(sx + sw, sy, displayW - (sx + sw), sh);
+
+      // Keep frame + handles strictly inside the canvas viewport so edge handles never clip
+      const bx = Math.max(1, sx);
+      const by = Math.max(1, sy);
+      const br = Math.min(displayW - 1, sx + sw);
+      const bb = Math.min(displayH - 1, sy + sh);
+      const bw = Math.max(0, br - bx);
+      const bh = Math.max(0, bb - by);
+
+      // Rule-of-thirds guides when trimmed or actively dragging
+      const showGrid = (cropDragRef.current !== null || !isFullRect(crop, activeRect)) && bw >= 48 && bh >= 48;
+      if (showGrid) {
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(bx + bw / 3, by);
+        ctx.lineTo(bx + bw / 3, bb);
+        ctx.moveTo(bx + (bw * 2) / 3, by);
+        ctx.lineTo(bx + (bw * 2) / 3, bb);
+        ctx.moveTo(bx, by + bh / 3);
+        ctx.lineTo(br, by + bh / 3);
+        ctx.moveTo(bx, by + (bh * 2) / 3);
+        ctx.lineTo(br, by + (bh * 2) / 3);
+        ctx.stroke();
+      }
+
+      // Outer dark contrast line + crisp lime border
+      if (bw >= 2 && bh >= 2) {
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+        ctx.lineWidth = 3;
+        ctx.strokeRect(bx, by, bw, bh);
+        ctx.strokeStyle = "#C9F31D";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(bx, by, bw, bh);
+      }
+
+      // 4 inward-flush corner L-brackets
+      if (bw >= 12 && bh >= 12) {
+        const arm = Math.min(18, Math.max(8, Math.min(bw, bh) * 0.26));
+        const inset = 1.5;
+        const lx = bx + inset;
+        const rx = br - inset;
+        const ty = by + inset;
+        const by2 = bb - inset;
+
+        const drawBrackets = (stroke: string, width: number) => {
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = width;
+          ctx.lineCap = "square";
+          ctx.beginPath();
+          // NW
+          ctx.moveTo(lx, ty + arm);
+          ctx.lineTo(lx, ty);
+          ctx.lineTo(lx + arm, ty);
+          // NE
+          ctx.moveTo(rx - arm, ty);
+          ctx.lineTo(rx, ty);
+          ctx.lineTo(rx, ty + arm);
+          // SE
+          ctx.moveTo(rx, by2 - arm);
+          ctx.lineTo(rx, by2);
+          ctx.lineTo(rx - arm, by2);
+          // SW
+          ctx.moveTo(lx + arm, by2);
+          ctx.lineTo(lx, by2);
+          ctx.lineTo(lx, by2 - arm);
+          ctx.stroke();
+        };
+
+        drawBrackets("rgba(11, 11, 11, 0.85)", 6);
+        drawBrackets("#C9F31D", 3.25);
+
+        // 4 edge midpoint bars
+        const drawEdgeBars = (stroke: string, width: number) => {
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = width;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          if (bw >= 56) {
+            const halfW = Math.min(14, bw * 0.12);
+            const mx = (lx + rx) / 2;
+            ctx.moveTo(mx - halfW, ty);
+            ctx.lineTo(mx + halfW, ty);
+            ctx.moveTo(mx - halfW, by2);
+            ctx.lineTo(mx + halfW, by2);
+          }
+          if (bh >= 56) {
+            const halfH = Math.min(14, bh * 0.12);
+            const my = (ty + by2) / 2;
+            ctx.moveTo(lx, my - halfH);
+            ctx.lineTo(lx, my + halfH);
+            ctx.moveTo(rx, my - halfH);
+            ctx.lineTo(rx, my + halfH);
+          }
+          ctx.stroke();
+        };
+
+        drawEdgeBars("rgba(11, 11, 11, 0.85)", 6);
+        drawEdgeBars("#C9F31D", 3.25);
+      }
+
+      // Live crop dimension pill
+      if (cw >= 1 && ch >= 1 && bw >= 72 && bh >= 32) {
+        const pill = `${Math.round(cw)} x ${Math.round(ch)} px`;
+        ctx.font = '500 11px "JetBrains Mono", Consolas, monospace';
+        const tw = ctx.measureText(pill).width + 14;
+        const th = 22;
+        const px = Math.min(Math.max(8, bx + 8), Math.max(8, displayW - tw - 8));
+        const py = Math.min(Math.max(8, by + 8), Math.max(8, displayH - th - 8));
+        ctx.fillStyle = "rgba(11, 11, 11, 0.88)";
+        ctx.fillRect(px, py, tw, th);
+        ctx.strokeStyle = "rgba(201, 243, 29, 0.45)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(px + 0.5, py + 0.5, tw - 1, th - 1);
+        ctx.fillStyle = "#C9F31D";
+        ctx.textBaseline = "middle";
+        ctx.fillText(pill, px + 7, py + th / 2);
+      }
+      ctx.restore();
     }
 
     if (tool === "ocr" && draftOcr && draftOcr.w >= 4 && draftOcr.h >= 4) {
@@ -487,6 +616,17 @@ export function CanvasStage({
       setDraftOcr(null);
     }
 
+    if (cropDragRef.current) {
+      const { handle, startCrop } = cropDragRef.current;
+      cropDragRef.current = null;
+      if (
+        handle === "draw" &&
+        (!pendingCrop || Math.abs(pendingCrop.w) < MIN_CROP_SIZE || Math.abs(pendingCrop.h) < MIN_CROP_SIZE)
+      ) {
+        onPendingCropChange(startCrop);
+      }
+    }
+
     // Consume clientX/clientY to satisfy lint if unused in branches above.
     void clientX;
     void clientY;
@@ -512,10 +652,15 @@ export function CanvasStage({
 
     if (tool === "crop") {
       if (e.detail >= 2) return;
-      if (pendingCrop && isPointInRect(pt, pendingCrop)) return;
+      const curCrop = pendingCrop ?? activeRect;
+      const handle = hitTestCropHandle(pt, curCrop, activeRect, zoom);
       e.currentTarget.setPointerCapture(e.pointerId);
       dragOriginRef.current = pt;
-      onPendingCropChange({ x: pt.x, y: pt.y, w: 1, h: 1 });
+      cropDragRef.current = { handle, startCrop: curCrop, origin: pt };
+      setCropHoverHandle(handle);
+      if (handle === "draw") {
+        onPendingCropChange({ x: pt.x, y: pt.y, w: 0, h: 0 });
+      }
       return;
     }
 
@@ -605,6 +750,7 @@ export function CanvasStage({
     const activeGesture =
       panningRef.current.active ||
       dragOriginRef.current !== null ||
+      cropDragRef.current !== null ||
       draftAnn !== null ||
       draftOcr !== null ||
       beforeSnapRef.current !== null;
@@ -627,6 +773,13 @@ export function CanvasStage({
     const rawPt = toDocCoords(e.clientX, e.clientY);
 
     if (!dragOriginRef.current) {
+      if (tool === "crop" && !spacePanning) {
+        const pt = clampToRect(rawPt, activeRect);
+        const nextHandle = hitTestCropHandle(pt, pendingCrop ?? activeRect, activeRect, zoom);
+        if (nextHandle !== cropHoverHandle) setCropHoverHandle(nextHandle);
+      } else if (cropHoverHandle !== null) {
+        setCropHoverHandle(null);
+      }
       if (tool === "select" && !spacePanning) {
         const hit = findHitAnnotation(doc, rawPt.x, rawPt.y);
         setHoverMove(Boolean(hit));
@@ -657,13 +810,22 @@ export function CanvasStage({
       return;
     }
 
-    if (tool === "crop" && pendingCrop) {
-      onPendingCropChange({
-        x: Math.min(origin.x, clamped.x),
-        y: Math.min(origin.y, clamped.y),
-        w: Math.abs(clamped.x - origin.x),
-        h: Math.abs(clamped.y - origin.y),
-      });
+    if (tool === "crop" && cropDragRef.current) {
+      const { handle, startCrop } = cropDragRef.current;
+      if (handle === "draw") {
+        onPendingCropChange({
+          x: Math.min(origin.x, clamped.x),
+          y: Math.min(origin.y, clamped.y),
+          w: Math.abs(clamped.x - origin.x),
+          h: Math.abs(clamped.y - origin.y),
+        });
+      } else if (handle === "move") {
+        onPendingCropChange(moveCropRect(startCrop, rawPt.x - origin.x, rawPt.y - origin.y, activeRect));
+      } else {
+        onPendingCropChange(
+          resizeCropRect(startCrop, handle, rawPt.x - origin.x, rawPt.y - origin.y, activeRect),
+        );
+      }
       return;
     }
 
@@ -713,13 +875,15 @@ export function CanvasStage({
     ? "grabbing"
     : tool === "pan" || spacePanning
       ? "grab"
-      : tool === "select"
-        ? dragOffset || hoverMove
-          ? "move"
-          : "default"
-        : tool === "text"
-          ? "text"
-          : "crosshair";
+      : tool === "crop"
+        ? cursorForCropHandle(cropHoverHandle)
+        : tool === "select"
+          ? dragOffset || hoverMove
+            ? "move"
+            : "default"
+          : tool === "text"
+            ? "text"
+            : "crosshair";
 
   return (
     <div ref={stageRef} className="stage-area">
@@ -740,7 +904,7 @@ export function CanvasStage({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onDoubleClick={() => {
-            if (tool === "crop" && pendingCrop) {
+            if (tool === "crop" && pendingCrop && !isFullRect(pendingCrop, activeRect)) {
               onApplyCrop(pendingCrop);
             }
           }}

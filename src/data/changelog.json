@@ -1,5 +1,33 @@
 [
   {
+    "version": "0.5.12",
+    "date": "2026-12-15",
+    "title": "Dedicated Mode Hotkeys, Win+Shift+S Takeover, Quick Copy Toast, Quick OCR & Hybrid Crop",
+    "summary": "Separate global shortcuts for Scroll, Snap, and Quick OCR, optional Win+Shift+S and PrintScreen takeover, an instant Quick Copy floating toast, and an upgraded hybrid corner/edge Crop tool.",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Added dedicated global shortcuts for Scroll Capture (F9), Snap Capture (F8), and Quick OCR (Ctrl+Alt+O), each opening the overlay directly in that mode and switching live if the overlay is already open."
+      },
+      {
+        "kind": "new",
+        "text": "Added opt-in Windows shortcut takeover toggles in Settings for Win+Shift+S and PrintScreen using a low-level keyboard hook that opens Snap mode without breaking Win+S Windows Search."
+      },
+      {
+        "kind": "new",
+        "text": "Added a Quick Copy mode for Snap captures and instant Quick OCR (press O in overlay or Ctrl+Alt+O globally) with a non-focus-stealing bottom-right preview toast offering one-click Edit, Pin, OCR, Save, and Copy actions."
+      },
+      {
+        "kind": "improved",
+        "text": "Upgraded Studio Crop to a hybrid adjust-and-draw workflow: entering Crop immediately wraps the full image with 8 corner/edge handles and live dimensions so you can pull edges directly, while still letting you drag freely with the mouse to draw or reposition a crop region."
+      },
+      {
+        "kind": "improved",
+        "text": "Added an active SCROLL / SNAP / OCR mode badge right beside the cursor and loupe, plus separate Scroll Capture, Snap Capture, and Quick OCR entries with live shortcut badges in the Tray Menu."
+      }
+    ]
+  },
+  {
     "version": "0.5.11",
     "date": "2026-12-11",
     "title": "Blank White Window Fix & WebView2 Surface Recovery",

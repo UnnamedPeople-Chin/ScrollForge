@@ -40,6 +40,25 @@ pub struct CaptureCompletedPayload {
     pub reached_limit: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickToastPayload {
+    pub seq: u64,
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+    pub theme: String,
+    pub thumb_base64: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub filename: String,
+    pub ocr_text: Option<String>,
+    pub ocr_lines: usize,
+    pub ocr_chars: usize,
+    pub ocr_language: Option<String>,
+    pub saved_path: Option<String>,
+    pub has_capture: bool,
+}
+
 pub struct SessionState {
     pub phase: CapturePhase,
     pub main_was_visible: bool,
@@ -77,6 +96,11 @@ pub struct SessionState {
     pub main_show_seq: u64,
     pub main_surface_dirty: bool,
     pub main_unfocused_at: Option<Instant>,
+    pub pending_selector_action: Option<String>,
+    pub quick_toast_seq: u64,
+    pub quick_toast_payload: Option<QuickToastPayload>,
+    pub quick_toast_capture: Option<CaptureCompletedPayload>,
+    pub quick_toast_image: Option<RgbaImage>,
 }
 
 impl SessionState {
@@ -119,6 +143,11 @@ impl SessionState {
             main_show_seq: 0,
             main_surface_dirty: true,
             main_unfocused_at: None,
+            pending_selector_action: None,
+            quick_toast_seq: 0,
+            quick_toast_payload: None,
+            quick_toast_capture: None,
+            quick_toast_image: None,
         }
     }
 }

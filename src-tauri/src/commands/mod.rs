@@ -20,8 +20,8 @@ use crate::capture::{
     get_hwnd_display_affinity, get_key_state_flags, get_monitor_work_rect_physical,
     get_scale_for_point, get_virtual_screen_bounds, grab_physical_rgba, has_scroll_progress,
     is_key_pressed, redraw_window_hwnd, send_mouse_wheel_at, set_hwnd_capture_excluded,
-    strip_dwm_border_and_rounding, CaptureMonitorInfo, CaptureRegion, CaptureWindowInfo,
-    LogicalRect, VirtualBounds,
+    show_window_no_activate, strip_dwm_border_and_rounding, CaptureMonitorInfo, CaptureRegion,
+    CaptureWindowInfo, HotkeyBindings, LogicalRect, VirtualBounds,
 };
 use crate::exporter::{
     copy_files_to_clipboard, copy_png_to_clipboard, copy_text_to_clipboard as clipboard_set_text,
@@ -36,7 +36,7 @@ use crate::history::{
 use crate::ocr::OcrExtractResult;
 use crate::settings::{format_tray_tooltip, parse_hotkey_spec, save_settings, AppSettings};
 use crate::state::{
-    AppState, CaptureCompletedPayload, CapturePhase, ImagePayload, SessionState,
+    AppState, CaptureCompletedPayload, CapturePhase, ImagePayload, QuickToastPayload, SessionState,
 };
 use crate::stitcher::{ScrollStitcher, MAX_OUTPUT_H};
 
@@ -65,6 +65,34 @@ pub struct SelectorBackdropPayload {
     pub windows: Vec<CaptureWindowInfo>,
     pub monitors: Vec<CaptureMonitorInfo>,
     pub last_region: Option<LogicalRect>,
+    pub initial_action: Option<String>,
+}
+
+pub fn normalize_selector_action(raw: Option<&str>) -> Option<&'static str> {
+    let clean = raw?.trim().to_ascii_lowercase();
+    match clean.as_str() {
+        "scroll" => Some("scroll"),
+        "snap" => Some("snap"),
+        "ocr" => Some("ocr"),
+        _ => None,
+    }
+}
+
+pub const QUICK_TOAST_LOGICAL_W: f64 = 368.0;
+pub const QUICK_TOAST_LOGICAL_H: f64 = 166.0;
+pub const QUICK_TOAST_MARGIN: f64 = 16.0;
+
+pub fn place_quick_toast(
+    work_area: LogicalRect,
+    win_w: i32,
+    win_h: i32,
+    margin: i32,
+) -> (i32, i32) {
+    let max_x = work_area.x + work_area.width - win_w - margin;
+    let max_y = work_area.y + work_area.height - win_h - margin;
+    let x = max_x.max(work_area.x);
+    let y = max_y.max(work_area.y);
+    (x, y)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,8 +174,8 @@ pub struct CaptureProgressPayload {
     pub reached_limit: bool,
 }
 
-pub const TRAY_MENU_LOGICAL_W: f64 = 292.0;
-pub const TRAY_MENU_LOGICAL_H: f64 = 276.0;
+pub const TRAY_MENU_LOGICAL_W: f64 = 304.0;
+pub const TRAY_MENU_LOGICAL_H: f64 = 348.0;
 pub const TRAY_MENU_UPDATE_EXTRA_H: f64 = 38.0;
 pub const TRAY_MENU_SHADOW_PAD: f64 = 12.0;
 
@@ -158,6 +186,9 @@ pub struct TrayMenuOpenPayload {
     pub theme: String,
     pub capture_hotkey: String,
     pub capture_hotkey_alt: String,
+    pub ocr_hotkey: String,
+    pub replace_win_shift_s: bool,
+    pub replace_print_screen: bool,
     pub version: String,
     pub update_version: Option<String>,
     pub update_ready: bool,
@@ -633,6 +664,9 @@ pub fn toggle_tray_menu_at(
         theme: settings.theme,
         capture_hotkey: settings.capture_hotkey,
         capture_hotkey_alt: settings.capture_hotkey_alt,
+        ocr_hotkey: settings.ocr_hotkey,
+        replace_win_shift_s: settings.replace_win_shift_s,
+        replace_print_screen: settings.replace_print_screen,
         version: app.package_info().version.to_string(),
         update_version: tray_update_version,
         update_ready: tray_update_ready,
@@ -981,24 +1015,88 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
     Ok(guard.settings.clone())
 }
 
+fn parse_hotkey_bindings(settings: &AppSettings) -> Result<HotkeyBindings, String> {
+    let scroll_parsed = parse_hotkey_spec(&settings.capture_hotkey)?;
+    let snap_trimmed = settings.capture_hotkey_alt.trim();
+    let snap_parsed = if snap_trimmed.is_empty() {
+        None
+    } else {
+        Some(parse_hotkey_spec(snap_trimmed)?)
+    };
+    let ocr_trimmed = settings.ocr_hotkey.trim();
+    let ocr_parsed = if ocr_trimmed.is_empty() {
+        None
+    } else {
+        Some(parse_hotkey_spec(ocr_trimmed)?)
+    };
+
+    for hk in [Some(&scroll_parsed), snap_parsed.as_ref(), ocr_parsed.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        if hk.canonical == "Shift+Win+S" {
+            return Err(
+                "Use the 'Replace Win+Shift+S' switch below to assign Win+Shift+S.".to_string(),
+            );
+        }
+        if settings.replace_print_screen && hk.canonical == "PrintScreen" {
+            return Err(
+                "PrintScreen is already handled by the 'Replace PrintScreen' switch.".to_string(),
+            );
+        }
+    }
+
+    if let Some(ref snap) = snap_parsed {
+        if snap.canonical == scroll_parsed.canonical {
+            return Err("Snap capture hotkey must differ from Scroll capture hotkey.".to_string());
+        }
+    }
+    if let Some(ref ocr) = ocr_parsed {
+        if ocr.canonical == scroll_parsed.canonical {
+            return Err("Quick OCR hotkey must differ from Scroll capture hotkey.".to_string());
+        }
+        if snap_parsed
+            .as_ref()
+            .is_some_and(|s| s.canonical == ocr.canonical)
+        {
+            return Err("Quick OCR hotkey must differ from Snap capture hotkey.".to_string());
+        }
+    }
+
+    Ok(HotkeyBindings {
+        scroll: Some(scroll_parsed),
+        snap: snap_parsed,
+        ocr: ocr_parsed,
+        replace_win_shift_s: settings.replace_win_shift_s,
+        replace_print_screen: settings.replace_print_screen,
+    })
+}
+
+fn bindings_from_saved_settings(settings: &AppSettings) -> HotkeyBindings {
+    HotkeyBindings {
+        scroll: parse_hotkey_spec(&settings.capture_hotkey).ok(),
+        snap: if settings.capture_hotkey_alt.trim().is_empty() {
+            None
+        } else {
+            parse_hotkey_spec(&settings.capture_hotkey_alt).ok()
+        },
+        ocr: if settings.ocr_hotkey.trim().is_empty() {
+            None
+        } else {
+            parse_hotkey_spec(&settings.ocr_hotkey).ok()
+        },
+        replace_win_shift_s: settings.replace_win_shift_s,
+        replace_print_screen: settings.replace_print_screen,
+    }
+}
+
 #[tauri::command]
 pub fn update_settings(
     app: AppHandle,
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    let primary_parsed = parse_hotkey_spec(&settings.capture_hotkey)?;
-    let alt_trimmed = settings.capture_hotkey_alt.trim();
-    let secondary_parsed = if alt_trimmed.is_empty() {
-        None
-    } else {
-        let parsed = parse_hotkey_spec(alt_trimmed)?;
-        if parsed.canonical == primary_parsed.canonical {
-            return Err("Secondary capture hotkey must differ from primary hotkey".to_string());
-        }
-        Some(parsed)
-    };
-
+    let next_bindings = parse_hotkey_bindings(&settings)?;
     let clean = settings.normalized();
     let (prev_settings, settings_path, hotkey_handle) = {
         let guard = lock_state(&state);
@@ -1010,10 +1108,13 @@ pub fn update_settings(
     };
 
     let hotkey_changed = clean.capture_hotkey != prev_settings.capture_hotkey
-        || clean.capture_hotkey_alt != prev_settings.capture_hotkey_alt;
+        || clean.capture_hotkey_alt != prev_settings.capture_hotkey_alt
+        || clean.ocr_hotkey != prev_settings.ocr_hotkey
+        || clean.replace_win_shift_s != prev_settings.replace_win_shift_s
+        || clean.replace_print_screen != prev_settings.replace_print_screen;
     if hotkey_changed {
         if let Some(handle) = hotkey_handle.as_ref() {
-            handle.rebind(Some(primary_parsed), secondary_parsed)?;
+            handle.rebind(next_bindings)?;
         }
     }
 
@@ -1021,13 +1122,7 @@ pub fn update_settings(
         if let Err(err) = crate::settings::apply_launch_on_startup(clean.launch_on_startup) {
             if hotkey_changed {
                 if let Some(handle) = hotkey_handle.as_ref() {
-                    let prev_p = parse_hotkey_spec(&prev_settings.capture_hotkey).ok();
-                    let prev_s = if prev_settings.capture_hotkey_alt.trim().is_empty() {
-                        None
-                    } else {
-                        parse_hotkey_spec(&prev_settings.capture_hotkey_alt).ok()
-                    };
-                    let _ = handle.rebind(prev_p, prev_s);
+                    let _ = handle.rebind(bindings_from_saved_settings(&prev_settings));
                 }
             }
             return Err(err);
@@ -1056,15 +1151,32 @@ pub fn update_settings(
 pub fn trigger_region_selection<'a>(
     app: AppHandle,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-    Box::pin(trigger_region_selection_inner(app, None))
+    Box::pin(trigger_region_selection_inner(app, None, None))
+}
+
+pub fn trigger_region_selection_with_mode<'a>(
+    app: AppHandle,
+    initial_action: Option<&'static str>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+    Box::pin(trigger_region_selection_inner(app, None, initial_action))
 }
 
 async fn trigger_region_selection_inner(
     app: AppHandle,
     preserve_main_was_visible: Option<bool>,
+    initial_action: Option<&'static str>,
 ) -> Result<(), String> {
     hide_tray_menu_immediate(&app);
+    close_quick_toast_window(&app);
     if let Some(sel) = app.get_webview_window("region-selector") {
+        if let Some(act) = initial_action {
+            {
+                let state = app.state::<AppState>();
+                let mut guard = lock_state(&state);
+                guard.pending_selector_action = Some(act.to_string());
+            }
+            let _ = app.emit_to("region-selector", "selector-set-action", act);
+        }
         let _ = sel.set_focus();
         return Ok(());
     }
@@ -1080,6 +1192,7 @@ async fn trigger_region_selection_inner(
             return Ok(());
         }
         guard.phase = CapturePhase::Selecting;
+        guard.pending_selector_action = initial_action.map(str::to_string);
     }
 
     let main_was_visible = if let Some(prev) = preserve_main_was_visible {
@@ -1194,25 +1307,30 @@ async fn trigger_region_selection_inner(
 }
 
 #[tauri::command]
-pub async fn begin_region_selection(app: AppHandle) -> Result<(), String> {
-    trigger_region_selection(app).await
+pub async fn begin_region_selection(
+    app: AppHandle,
+    mode: Option<String>,
+) -> Result<(), String> {
+    let initial = normalize_selector_action(mode.as_deref());
+    trigger_region_selection_with_mode(app, initial).await
 }
 
 #[tauri::command]
 pub async fn delay_region_selection(app: AppHandle, delay_secs: u8) -> Result<(), String> {
     let secs = delay_secs.clamp(1, 10);
     let cancel_flag = Arc::new(AtomicBool::new(false));
-    let saved_main_was_visible = {
+    let (saved_main_was_visible, saved_action) = {
         let state = app.state::<AppState>();
         let mut guard = lock_state(&state);
         let prev_main = guard.main_was_visible;
+        let prev_action = normalize_selector_action(guard.pending_selector_action.as_deref());
         guard.phase = CapturePhase::Selecting;
         guard.backdrop_png_b64 = None;
         guard.backdrop_rgba = None;
         guard.selector_windows.clear();
         guard.selector_monitors.clear();
         guard.delay_cancel = Arc::clone(&cancel_flag);
-        prev_main
+        (prev_main, prev_action)
     };
 
     if let Some(sel) = app.get_webview_window("region-selector") {
@@ -1319,7 +1437,12 @@ pub async fn delay_region_selection(app: AppHandle, delay_secs: u8) -> Result<()
             }
             guard.phase = CapturePhase::Idle;
         }
-        let _ = trigger_region_selection_inner(handle, Some(saved_main_was_visible)).await;
+        let _ = trigger_region_selection_inner(
+            handle,
+            Some(saved_main_was_visible),
+            saved_action,
+        )
+        .await;
     });
 
     Ok(())
@@ -1341,6 +1464,7 @@ pub fn get_selector_backdrop(state: State<'_, AppState>) -> Result<SelectorBackd
         windows: guard.selector_windows.clone(),
         monitors: guard.selector_monitors.clone(),
         last_region: guard.last_capture_region,
+        initial_action: guard.pending_selector_action.clone(),
     })
 }
 
@@ -1360,6 +1484,7 @@ pub async fn perform_cancel_capture(app: AppHandle) -> Result<(), String> {
         guard.backdrop_rgba = None;
         guard.selector_windows.clear();
         guard.selector_monitors.clear();
+        guard.pending_selector_action = None;
         guard.active_region = None;
         guard.active_target_hwnd = None;
         guard.hud_rect = None;
@@ -1831,12 +1956,88 @@ pub async fn start_scroll_capture(
     Ok(())
 }
 
+fn close_quick_toast_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("quick-toast") {
+        let _ = win.hide();
+        let _ = win.close();
+    }
+}
+
+fn show_quick_toast_window(
+    app: &AppHandle,
+    anchor_x: i32,
+    anchor_y: i32,
+    mut payload: QuickToastPayload,
+) {
+    let seq = {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.quick_toast_seq = guard.quick_toast_seq.wrapping_add(1);
+        payload.seq = guard.quick_toast_seq;
+        guard.quick_toast_payload = Some(payload.clone());
+        guard.quick_toast_seq
+    };
+
+    let scale = get_scale_for_point(anchor_x, anchor_y);
+    let work_area = get_monitor_work_rect_physical(anchor_x, anchor_y);
+    let win_w = (QUICK_TOAST_LOGICAL_W * scale).round().max(280.0) as i32;
+    let win_h = (QUICK_TOAST_LOGICAL_H * scale).round().max(130.0) as i32;
+    let margin = (QUICK_TOAST_MARGIN * scale).round() as i32;
+    let (pos_x, pos_y) = place_quick_toast(work_area, win_w, win_h, margin);
+
+    if let Some(existing) = app.get_webview_window("quick-toast") {
+        let _ = existing.set_position(PhysicalPosition::new(pos_x, pos_y));
+        let _ = existing.set_size(PhysicalSize::new(win_w as u32, win_h as u32));
+        let _ = existing.set_always_on_top(true);
+        if let Some(hwnd) = window_hwnd_isize(app, "quick-toast") {
+            show_window_no_activate(hwnd);
+        } else {
+            let _ = existing.show();
+        }
+        let _ = app.emit_to("quick-toast", "quick-toast-open", payload);
+        let _ = seq;
+        return;
+    }
+
+    if let Ok(win) = WebviewWindowBuilder::new(
+        app,
+        "quick-toast",
+        WebviewUrl::App("index.html#/quick-toast".into()),
+    )
+    .title("ScrollForge Quick Result")
+    .inner_size(QUICK_TOAST_LOGICAL_W, QUICK_TOAST_LOGICAL_H)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focused(false)
+    .visible(false)
+    .build()
+    {
+        disable_window_dwm_transitions(&win);
+        let hwnd_opt = window_hwnd_isize(app, "quick-toast");
+        if let Some(hwnd) = hwnd_opt {
+            strip_dwm_border_and_rounding(hwnd);
+        }
+        let _ = win.set_position(PhysicalPosition::new(pos_x, pos_y));
+        let _ = win.set_size(PhysicalSize::new(win_w as u32, win_h as u32));
+        if let Some(hwnd) = hwnd_opt {
+            show_window_no_activate(hwnd);
+        } else {
+            let _ = win.show();
+        }
+        let _ = app.emit_to("quick-toast", "quick-toast-open", payload);
+    }
+}
+
 #[tauri::command]
 pub async fn instant_capture_region(
     app: AppHandle,
     selection: SelectionPayload,
 ) -> Result<CaptureCompletedPayload, String> {
-    let (bounds, backdrop_opt) = {
+    let (bounds, backdrop_opt, snap_after, theme) = {
         let state = app.state::<AppState>();
         let mut guard = lock_state(&state);
         let b = guard.backdrop_bounds.unwrap_or_else(get_virtual_screen_bounds);
@@ -1852,8 +2053,14 @@ pub async fn instant_capture_region(
         guard.backdrop_png_b64 = None;
         guard.selector_windows.clear();
         guard.selector_monitors.clear();
+        guard.pending_selector_action = None;
         let img = guard.backdrop_rgba.take();
-        (b, img)
+        (
+            b,
+            img,
+            guard.settings.snap_after_capture.clone(),
+            guard.settings.theme.clone(),
+        )
     };
 
     let phys_rect = resolve_selection_physical_rect(selection, bounds)?;
@@ -1877,12 +2084,465 @@ pub async fn instant_capture_region(
         }
     };
 
-    let scale = get_scale_for_point(
-        phys_rect.x + phys_rect.width / 2,
-        phys_rect.y + phys_rect.height / 2,
-    );
+    let center_x = phys_rect.x + phys_rect.width / 2;
+    let center_y = phys_rect.y + phys_rect.height / 2;
+    let scale = get_scale_for_point(center_x, center_y);
+
+    if snap_after == "quick_copy" {
+        let (w, h) = image.dimensions();
+        let png_bytes = encode_rgba_as_png(&image)?;
+        let copy_ok = copy_png_to_clipboard(&png_bytes);
+        let thumb_b64 = generate_thumbnail_jpeg_b64(&image).ok();
+        let filename = format!(
+            "ScrollForge_snap_{}.png",
+            Local::now().format("%Y-%m-%d_%H-%M-%S")
+        );
+        let capture_id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| filename.clone());
+        let payload = CaptureCompletedPayload {
+            id: capture_id,
+            image_base64: B64.encode(&png_bytes),
+            width: w,
+            height: h,
+            used_frames: 1,
+            seam_ys: Vec::new(),
+            gaps: Vec::new(),
+            filename: filename.clone(),
+            reached_limit: false,
+        };
+
+        let history_dir = {
+            let state = app.state::<AppState>();
+            let mut guard = lock_state(&state);
+            guard.raw_frames = vec![image.clone()];
+            guard.last_stitch_scale = scale;
+            guard.dropped_frame_indices.clear();
+            guard.overlap_nudges.clear();
+            guard.quick_toast_capture = Some(payload.clone());
+            guard.quick_toast_image = Some(image.clone());
+            guard.phase = CapturePhase::Idle;
+            guard.active_region = None;
+            guard.active_target_hwnd = None;
+            guard.hud_rect = None;
+            guard.hud_excluded = false;
+            guard.main_was_visible = false;
+            guard.config_dir.join("history")
+        };
+
+        if let Ok(cached_path) = cache_capture_png(&history_dir, &filename, &png_bytes) {
+            try_record_history(&app, &image, &cached_path, filename.clone(), 1, "capture", true);
+        }
+
+        let toast_payload = match copy_ok {
+            Ok(()) => QuickToastPayload {
+                seq: 0,
+                kind: "snap".to_string(),
+                title: "Copied to clipboard".to_string(),
+                subtitle: format!("{w} x {h} px · Ready to paste"),
+                theme,
+                thumb_base64: thumb_b64,
+                width: w,
+                height: h,
+                filename,
+                ocr_text: None,
+                ocr_lines: 0,
+                ocr_chars: 0,
+                ocr_language: None,
+                saved_path: None,
+                has_capture: true,
+            },
+            Err(err) => QuickToastPayload {
+                seq: 0,
+                kind: "error".to_string(),
+                title: "Snap captured, clipboard busy".to_string(),
+                subtitle: err,
+                theme,
+                thumb_base64: thumb_b64,
+                width: w,
+                height: h,
+                filename,
+                ocr_text: None,
+                ocr_lines: 0,
+                ocr_chars: 0,
+                ocr_language: None,
+                saved_path: None,
+                has_capture: true,
+            },
+        };
+        show_quick_toast_window(&app, center_x, center_y, toast_payload);
+        return Ok(payload);
+    }
+
     let raw_frames = vec![image.clone()];
     record_and_emit_capture(&app, image, raw_frames, scale, 1, Vec::new(), Vec::new(), false)
+}
+
+#[tauri::command]
+pub async fn quick_ocr_region(
+    app: AppHandle,
+    selection: SelectionPayload,
+) -> Result<OcrExtractResult, String> {
+    let (bounds, backdrop_opt, theme) = {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        let b = guard.backdrop_bounds.unwrap_or_else(get_virtual_screen_bounds);
+        let rect = match resolve_selection_physical_rect(selection, b) {
+            Ok(r) => r,
+            Err(err) => return Err(err),
+        };
+        guard.phase = CapturePhase::Finishing;
+        guard.capture_running.store(false, Ordering::SeqCst);
+        guard.auto_scroll.store(false, Ordering::SeqCst);
+        guard.delay_cancel.store(true, Ordering::SeqCst);
+        guard.last_capture_region = Some(rect);
+        guard.backdrop_png_b64 = None;
+        guard.selector_windows.clear();
+        guard.selector_monitors.clear();
+        guard.pending_selector_action = None;
+        let img = guard.backdrop_rgba.take();
+        (b, img, guard.settings.theme.clone())
+    };
+
+    let phys_rect = resolve_selection_physical_rect(selection, bounds)?;
+    close_overlay_windows(&app);
+    dwm_flush();
+    tokio_sleep_ms(20).await;
+
+    let captured = match backdrop_opt {
+        Some(ref bg) => crop_backdrop_rgba(bg, bounds, phys_rect)
+            .or_else(|_| grab_physical_rgba(phys_rect.x, phys_rect.y, phys_rect.width, phys_rect.height)),
+        None => grab_physical_rgba(phys_rect.x, phys_rect.y, phys_rect.width, phys_rect.height),
+    };
+
+    let image = match captured {
+        Ok(img) => img,
+        Err(err) => {
+            reset_after_finish(&app);
+            return Err(err);
+        }
+    };
+
+    let center_x = phys_rect.x + phys_rect.width / 2;
+    let center_y = phys_rect.y + phys_rect.height / 2;
+    let (w, h) = image.dimensions();
+    let thumb_b64 = generate_thumbnail_jpeg_b64(&image).ok();
+    let png_bytes = encode_rgba_as_png(&image).ok();
+    let filename = format!(
+        "ScrollForge_ocr_{}.png",
+        Local::now().format("%Y-%m-%d_%H-%M-%S")
+    );
+    let capture_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos().to_string())
+        .unwrap_or_else(|_| filename.clone());
+    let snap_payload = png_bytes.as_ref().map(|bytes| CaptureCompletedPayload {
+        id: capture_id,
+        image_base64: B64.encode(bytes),
+        width: w,
+        height: h,
+        used_frames: 1,
+        seam_ys: Vec::new(),
+        gaps: Vec::new(),
+        filename: filename.clone(),
+        reached_limit: false,
+    });
+
+    let img_for_ocr = image.clone();
+    let ocr_res = tauri::async_runtime::spawn_blocking(move || {
+        crate::ocr::extract_text_from_rgba(&img_for_ocr)
+    })
+    .await
+    .map_err(|e| format!("Quick OCR task failed: {e}"))?;
+
+    {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state);
+        guard.phase = CapturePhase::Idle;
+        guard.active_region = None;
+        guard.active_target_hwnd = None;
+        guard.hud_rect = None;
+        guard.hud_excluded = false;
+        guard.main_was_visible = false;
+        guard.quick_toast_capture = snap_payload.clone();
+        guard.quick_toast_image = Some(image);
+    }
+
+    match ocr_res {
+        Ok(res) => {
+            let trimmed = res.text.trim();
+            if trimmed.is_empty() {
+                show_quick_toast_window(
+                    &app,
+                    center_x,
+                    center_y,
+                    QuickToastPayload {
+                        seq: 0,
+                        kind: "ocr_empty".to_string(),
+                        title: "No text detected".to_string(),
+                        subtitle: "Try selecting a tighter area around clear text".to_string(),
+                        theme,
+                        thumb_base64: thumb_b64,
+                        width: w,
+                        height: h,
+                        filename,
+                        ocr_text: None,
+                        ocr_lines: 0,
+                        ocr_chars: 0,
+                        ocr_language: Some(res.language.clone()),
+                        saved_path: None,
+                        has_capture: snap_payload.is_some(),
+                    },
+                );
+            } else {
+                let _ = clipboard_set_text(&res.text);
+                let line_word = if res.lines == 1 { "line" } else { "lines" };
+                show_quick_toast_window(
+                    &app,
+                    center_x,
+                    center_y,
+                    QuickToastPayload {
+                        seq: 0,
+                        kind: "ocr".to_string(),
+                        title: "Text copied to clipboard".to_string(),
+                        subtitle: format!(
+                            "{} {} · {} chars · {}",
+                            res.lines, line_word, res.chars, res.language
+                        ),
+                        theme,
+                        thumb_base64: thumb_b64,
+                        width: w,
+                        height: h,
+                        filename,
+                        ocr_text: Some(res.text.clone()),
+                        ocr_lines: res.lines,
+                        ocr_chars: res.chars,
+                        ocr_language: Some(res.language.clone()),
+                        saved_path: None,
+                        has_capture: snap_payload.is_some(),
+                    },
+                );
+            }
+            Ok(res)
+        }
+        Err(err) => {
+            show_quick_toast_window(
+                &app,
+                center_x,
+                center_y,
+                QuickToastPayload {
+                    seq: 0,
+                    kind: "error".to_string(),
+                    title: "Quick OCR failed".to_string(),
+                    subtitle: err.clone(),
+                    theme,
+                    thumb_base64: thumb_b64,
+                    width: w,
+                    height: h,
+                    filename,
+                    ocr_text: None,
+                    ocr_lines: 0,
+                    ocr_chars: 0,
+                    ocr_language: None,
+                    saved_path: None,
+                    has_capture: snap_payload.is_some(),
+                },
+            );
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub fn get_quick_toast_state(
+    state: State<'_, AppState>,
+) -> Result<Option<QuickToastPayload>, String> {
+    let guard = lock_state(&state);
+    Ok(guard.quick_toast_payload.clone())
+}
+
+#[tauri::command]
+pub fn close_quick_toast(app: AppHandle) -> Result<(), String> {
+    close_quick_toast_window(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn run_quick_toast_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action: String,
+) -> Result<Option<QuickToastPayload>, String> {
+    match action.as_str() {
+        "edit" => {
+            let capture_opt = {
+                let mut guard = lock_state(&state);
+                let cap = guard.quick_toast_capture.clone();
+                if let Some(ref c) = cap {
+                    guard.latest_capture = Some(c.clone());
+                }
+                cap
+            };
+            close_quick_toast_window(&app);
+            show_main_window(&app);
+            if let Some(payload) = capture_opt {
+                let _ = app.emit("capture-completed", payload);
+            }
+            Ok(None)
+        }
+        "pin" => {
+            let cap = {
+                let guard = lock_state(&state);
+                guard.quick_toast_capture.clone()
+            }
+            .ok_or_else(|| "No capture available to pin".to_string())?;
+            close_quick_toast_window(&app);
+            let _ = pin_composite_image(
+                app.clone(),
+                state,
+                cap.image_base64,
+                cap.width,
+                cap.height,
+                cap.filename,
+            )
+            .await?;
+            Ok(None)
+        }
+        "save" => {
+            let (cap, export_dir) = {
+                let guard = lock_state(&state);
+                let cap = guard
+                    .quick_toast_capture
+                    .clone()
+                    .ok_or_else(|| "No capture available to save".to_string())?;
+                drop(guard);
+                let dir = resolve_default_export_dir_for_app(&app, &state)?;
+                (cap, dir)
+            };
+            let png_bytes = decode_b64_png(&cap.image_base64)?;
+            let target = unique_path_in_dir(&export_dir, &cap.filename, "png");
+            let saved = save_png_bytes_as(&png_bytes, &target)?;
+            let saved_str = saved.to_string_lossy().into_owned();
+            let updated = {
+                let mut guard = lock_state(&state);
+                if let Some(ref mut toast) = guard.quick_toast_payload {
+                    toast.saved_path = Some(saved_str.clone());
+                    toast.title = "Saved to export folder".to_string();
+                    toast.subtitle = saved
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&cap.filename)
+                        .to_string();
+                }
+                guard.quick_toast_payload.clone()
+            };
+            if let Some(ref payload) = updated {
+                let _ = app.emit_to("quick-toast", "quick-toast-open", payload.clone());
+            }
+            Ok(updated)
+        }
+        "open_folder" => {
+            let saved_path = {
+                let guard = lock_state(&state);
+                guard
+                    .quick_toast_payload
+                    .as_ref()
+                    .and_then(|t| t.saved_path.clone())
+            };
+            close_quick_toast_window(&app);
+            if let Some(path) = saved_path {
+                reveal_in_folder(path)?;
+            } else {
+                let dir = resolve_default_export_dir_for_app(&app, &state)?;
+                reveal_in_folder(dir.to_string_lossy().into_owned())?;
+            }
+            Ok(None)
+        }
+        "ocr" => {
+            let img = {
+                let guard = lock_state(&state);
+                guard.quick_toast_image.clone()
+            }
+            .ok_or_else(|| "No capture image available for OCR".to_string())?;
+
+            let ocr_res = tauri::async_runtime::spawn_blocking(move || {
+                crate::ocr::extract_text_from_rgba(&img)
+            })
+            .await
+            .map_err(|e| format!("OCR task failed: {e}"))?;
+
+            let updated = {
+                let mut guard = lock_state(&state);
+                if let Some(ref mut toast) = guard.quick_toast_payload {
+                    match ocr_res {
+                        Ok(res) if !res.text.trim().is_empty() => {
+                            let _ = clipboard_set_text(&res.text);
+                            let line_word = if res.lines == 1 { "line" } else { "lines" };
+                            toast.kind = "ocr".to_string();
+                            toast.title = "Text copied to clipboard".to_string();
+                            toast.subtitle = format!(
+                                "{} {} · {} chars · {}",
+                                res.lines, line_word, res.chars, res.language
+                            );
+                            toast.ocr_text = Some(res.text);
+                            toast.ocr_lines = res.lines;
+                            toast.ocr_chars = res.chars;
+                            toast.ocr_language = Some(res.language);
+                        }
+                        Ok(res) => {
+                            toast.kind = "ocr_empty".to_string();
+                            toast.title = "No text detected".to_string();
+                            toast.subtitle = "Try selecting a tighter area around text".to_string();
+                            toast.ocr_text = None;
+                            toast.ocr_language = Some(res.language);
+                        }
+                        Err(err) => {
+                            toast.kind = "error".to_string();
+                            toast.title = "OCR failed".to_string();
+                            toast.subtitle = err;
+                        }
+                    }
+                }
+                guard.quick_toast_payload.clone()
+            };
+            if let Some(ref payload) = updated {
+                let _ = app.emit_to("quick-toast", "quick-toast-open", payload.clone());
+            }
+            Ok(updated)
+        }
+        "copy_text" => {
+            let text = {
+                let guard = lock_state(&state);
+                guard
+                    .quick_toast_payload
+                    .as_ref()
+                    .and_then(|t| t.ocr_text.clone())
+            }
+            .ok_or_else(|| "No extracted text available".to_string())?;
+            clipboard_set_text(&text)?;
+            let cur = {
+                let guard = lock_state(&state);
+                guard.quick_toast_payload.clone()
+            };
+            Ok(cur)
+        }
+        "copy_image" => {
+            let cap = {
+                let guard = lock_state(&state);
+                guard.quick_toast_capture.clone()
+            }
+            .ok_or_else(|| "No capture available to copy".to_string())?;
+            let bytes = decode_b64_png(&cap.image_base64)?;
+            copy_png_to_clipboard(&bytes)?;
+            let cur = {
+                let guard = lock_state(&state);
+                guard.quick_toast_payload.clone()
+            };
+            Ok(cur)
+        }
+        other => Err(format!("Unknown quick toast action: {other}")),
+    }
 }
 
 #[tauri::command]
@@ -2697,6 +3357,9 @@ pub fn get_tray_menu_state(
         theme: settings.theme,
         capture_hotkey: settings.capture_hotkey,
         capture_hotkey_alt: settings.capture_hotkey_alt,
+        ocr_hotkey: settings.ocr_hotkey,
+        replace_win_shift_s: settings.replace_win_shift_s,
+        replace_print_screen: settings.replace_print_screen,
         version: app.package_info().version.to_string(),
         update_version,
         update_ready,
@@ -2748,10 +3411,22 @@ pub async fn run_tray_action(
     action: String,
 ) -> Result<(), String> {
     match action.as_str() {
-        "capture" => {
+        "capture" | "capture_scroll" => {
             hide_tray_menu_immediate(&app);
             tokio_sleep_ms(30).await;
-            trigger_region_selection(app).await?;
+            trigger_region_selection_with_mode(app, Some("scroll")).await?;
+            Ok(())
+        }
+        "capture_snap" => {
+            hide_tray_menu_immediate(&app);
+            tokio_sleep_ms(30).await;
+            trigger_region_selection_with_mode(app, Some("snap")).await?;
+            Ok(())
+        }
+        "capture_ocr" => {
+            hide_tray_menu_immediate(&app);
+            tokio_sleep_ms(30).await;
+            trigger_region_selection_with_mode(app, Some("ocr")).await?;
             Ok(())
         }
         "open_studio" => {
@@ -2778,6 +3453,7 @@ pub async fn run_tray_action(
         }
         "quit" => {
             hide_tray_menu_immediate(&app);
+            close_quick_toast_window(&app);
             close_overlay_windows(&app);
             app.exit(0);
             Ok(())
@@ -2992,6 +3668,7 @@ mod tests {
             "capture-hud",
             "region-border",
             "capture-countdown",
+            "quick-toast",
             "pin-*",
         ] {
             assert!(
@@ -3167,5 +3844,32 @@ mod tests {
             main_focus_refresh_action(false, Some(MAIN_IDLE_REFRESH_MS + 60_000)),
             MainSurfaceRefresh::GentleBounds
         );
+    }
+
+    #[test]
+    fn place_quick_toast_pins_bottom_right_inside_work_area() {
+        let work = r(0, 0, 1920, 1032);
+        let (x, y) = place_quick_toast(work, 364, 162, 16);
+        assert_eq!(x, 1920 - 364 - 16);
+        assert_eq!(y, 1032 - 162 - 16);
+        assert!(x >= work.x);
+        assert!(y >= work.y);
+        assert!(x + 364 <= work.x + work.width);
+        assert!(y + 162 <= work.y + work.height);
+
+        // Tiny monitor clamps to work origin instead of going negative.
+        let tiny = r(100, 40, 300, 120);
+        let (tx, ty) = place_quick_toast(tiny, 364, 162, 16);
+        assert_eq!(tx, 100);
+        assert_eq!(ty, 40);
+    }
+
+    #[test]
+    fn normalize_selector_action_accepts_scroll_snap_and_ocr() {
+        assert_eq!(normalize_selector_action(Some("scroll")), Some("scroll"));
+        assert_eq!(normalize_selector_action(Some("SNAP")), Some("snap"));
+        assert_eq!(normalize_selector_action(Some("ocr")), Some("ocr"));
+        assert_eq!(normalize_selector_action(Some("invalid")), None);
+        assert_eq!(normalize_selector_action(None), None);
     }
 }

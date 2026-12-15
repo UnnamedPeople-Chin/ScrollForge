@@ -4,7 +4,7 @@
   <p><strong>Windows scrolling screenshot capture, Rust auto-stitching, and non-destructive annotation studio.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-0.5.11-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.5.11" />
+    <img src="https://img.shields.io/badge/version-0.5.12-84cc16?style=flat-square&labelColor=18181b" alt="Version 0.5.12" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square&labelColor=18181b" alt="Windows 10 and 11" />
     <img src="https://img.shields.io/badge/framework-Tauri%20v2-ffc131?style=flat-square&logo=tauri&logoColor=white&labelColor=18181b" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/backend-Rust%202021-ea580c?style=flat-square&logo=rust&logoColor=white&labelColor=18181b" alt="Rust" />
@@ -67,7 +67,7 @@ ScrollForge runs quietly in the Windows system tray as a native desktop app buil
 
 ### Capture & System Tray
 - **Tray-first single instance & custom animated tray popover:** Launches cleanly into the Windows notification tray via `tauri-plugin-single-instance`, with a custom theme-synced animated tray popover positioned outside the taskbar/icon area and a configurable tray icon left-click action (`Open menu`, `Capture`, or `Open Studio`).
-- **Global capture hotkeys:** Trigger region selection with customizable primary and secondary hotkeys (`F9` and `Ctrl+Alt+S` by default) from any application, rebindable live in Settings, and cancel cleanly with `Esc x2` or Right-Click.
+- **Global capture hotkeys & Windows shortcut takeover:** Dedicated rebindable global shortcuts for Scroll Capture (`F9`), Snap Capture (`F8`), and Quick OCR (`Ctrl+Alt+O`), optional opt-in `Win+Shift+S` and `PrintScreen` takeover for Snap mode without breaking `Win+S` Windows Search, plus a Quick Copy floating toast with one-click Edit, Pin, OCR, and Save.
 - **Capture-invisible overlay:** Applies `WDA_EXCLUDEFROMCAPTURE` (with `GetWindowDisplayAffinity` verification) plus smart HUD placement (`place_hud`) so borders and controls never leak into frames.
 - **Manual and Auto Scroll modes:** Supports self-paced manual scrolling (auto-captures as the viewport settles) and automated Win32 `SendInput` wheel scrolling with configurable speed (`Slow`, `Normal`, `Fast`) and a downward/upward direction toggle.
 
@@ -93,7 +93,7 @@ ScrollForge runs quietly in the Windows system tray as a native desktop app buil
 
 ```mermaid
 flowchart LR
-  Tray["System Tray / Hotkey (F9 or Ctrl+Alt+S)"] --> Overlay["Region Selector & HUD (OverlayViews.tsx)"]
+  Tray["System Tray / Hotkeys (F9 Scroll, F8 Snap, Win+Shift+S, Ctrl+Alt+O OCR)"] --> Overlay["Region Selector & HUD (OverlayViews.tsx)"]
   Overlay --> Capture["Win32 Capture (capture.rs)"]
   Capture --> Stitcher["Rust Stitcher (stitcher.rs)"]
   Stitcher --> Studio["Canvas Studio & History (CanvasStage.tsx)"]
@@ -166,8 +166,8 @@ npm run tauri build
 
 Built installers are output under:
 - `src-tauri/target/release/scrollforge.exe`
-- `src-tauri/target/release/bundle/nsis/ScrollForge_0.5.11_x64-setup.exe`
-- `src-tauri/target/release/bundle/msi/ScrollForge_0.5.11_x64_en-US.msi`
+- `src-tauri/target/release/bundle/nsis/ScrollForge_0.5.12_x64-setup.exe`
+- `src-tauri/target/release/bundle/msi/ScrollForge_0.5.12_x64_en-US.msi`
 
 ### Verification Commands
 
@@ -184,7 +184,8 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
 | Shortcut | Action |
 |---|---|
-| `F9` / `Ctrl+Alt+S` (rebindable) | Start region / scrolling capture |
+| `F9` / `F8` / `Ctrl+Alt+O` (rebindable) | Start Scroll Capture / Snap Capture / Quick OCR |
+| `Win+Shift+S` / `PrintScreen` (opt-in) | Take over Windows Snipping Tool for Snap Capture |
 | `Esc` (x2) or `Right-Click` | Cancel active capture |
 | `Ctrl+,` / `Ctrl+Shift+P` | Open Settings / Pin image to screen |
 | `Ctrl+O` / `Ctrl+V` | Open image file / Paste clipboard image |

@@ -34,6 +34,9 @@ export interface AiSlicesResult {
 export type TrayMenuDirection = "up" | "down" | "left" | "right";
 export type TrayAction =
   | "capture"
+  | "capture_scroll"
+  | "capture_snap"
+  | "capture_ocr"
   | "open_studio"
   | "open_settings"
   | "open_export_folder"
@@ -46,9 +49,40 @@ export interface TrayMenuStatePayload {
   theme: ThemeMode;
   capture_hotkey: string;
   capture_hotkey_alt: string;
+  ocr_hotkey: string;
+  replace_win_shift_s: boolean;
+  replace_print_screen: boolean;
   version: string;
   update_version?: string | null;
   update_ready?: boolean;
+}
+
+export type QuickToastKind = "snap" | "ocr" | "ocr_empty" | "error";
+export type QuickToastAction =
+  | "edit"
+  | "pin"
+  | "ocr"
+  | "save"
+  | "open_folder"
+  | "copy_text"
+  | "copy_image";
+
+export interface QuickToastPayload {
+  seq: number;
+  kind: QuickToastKind;
+  title: string;
+  subtitle: string;
+  theme: ThemeMode;
+  thumb_base64: string | null;
+  width: number;
+  height: number;
+  filename: string;
+  ocr_text: string | null;
+  ocr_lines: number;
+  ocr_chars: number;
+  ocr_language: string | null;
+  saved_path: string | null;
+  has_capture: boolean;
 }
 
 export interface SeamGap {
@@ -132,6 +166,7 @@ export interface DocumentState {
 export type AutoScrollSpeed = "slow" | "normal" | "fast";
 export type TrayClickAction = "menu" | "capture" | "studio";
 export type AutoUpdateMode = "auto_download" | "notify" | "manual";
+export type SnapAfterCapture = "studio" | "quick_copy";
 
 export interface AppSettings {
   theme: ThemeMode;
@@ -142,6 +177,10 @@ export interface AppSettings {
   launch_on_startup: boolean;
   capture_hotkey: string;
   capture_hotkey_alt: string;
+  ocr_hotkey: string;
+  replace_win_shift_s: boolean;
+  replace_print_screen: boolean;
+  snap_after_capture: SnapAfterCapture;
   check_updates_on_startup: boolean;
   auto_update_mode: AutoUpdateMode;
 }
@@ -227,7 +266,7 @@ export interface LogicalRect {
 }
 
 export type CaptureTargetMode = "region" | "window" | "fullscreen";
-export type CaptureActionMode = "scroll" | "snap";
+export type CaptureActionMode = "scroll" | "snap" | "ocr";
 
 export interface CaptureWindowInfo {
   hwnd: number;
@@ -262,6 +301,7 @@ export interface SelectorBackdropPayload {
   windows: CaptureWindowInfo[];
   monitors: CaptureMonitorInfo[];
   last_region?: LogicalRect | null;
+  initial_action?: CaptureActionMode | null;
 }
 
 export interface CountdownTickPayload {

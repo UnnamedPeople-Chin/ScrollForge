@@ -6,6 +6,9 @@ interface ShortcutsModalProps {
   open: boolean;
   captureHotkey: string;
   captureHotkeyAlt: string;
+  ocrHotkey?: string;
+  replaceWinShiftS?: boolean;
+  replacePrintScreen?: boolean;
   onClose: () => void;
 }
 
@@ -18,6 +21,9 @@ export function ShortcutsModal({
   open,
   captureHotkey,
   captureHotkeyAlt,
+  ocrHotkey = "Ctrl+Alt+O",
+  replaceWinShiftS = false,
+  replacePrintScreen = false,
   onClose,
 }: ShortcutsModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -40,17 +46,21 @@ export function ShortcutsModal({
 
   if (!modalMount.mounted) return null;
 
-  const captureKeys = captureHotkeyAlt
-    ? [captureHotkey, captureHotkeyAlt]
-    : [captureHotkey];
+  const snapKeys = [
+    ...(replaceWinShiftS ? ["Win+Shift+S"] : []),
+    ...(captureHotkeyAlt ? [captureHotkeyAlt] : []),
+    ...(replacePrintScreen ? ["PrintScreen"] : []),
+  ];
 
   const groups: Array<{ title: string; items: ShortcutEntry[] }> = [
     {
       title: "Capture & Window",
       items: [
-        { label: "Start capture overlay", keys: captureKeys },
+        { label: "Scroll capture", keys: [captureHotkey] },
+        { label: "Snap capture", keys: snapKeys.length > 0 ? snapKeys : ["Off"] },
+        { label: "Quick OCR capture", keys: ocrHotkey ? [ocrHotkey] : ["Off"] },
         { label: "Region / Window / Full", keys: ["1", "2", "3"] },
-        { label: "Toggle Scroll / Snap", keys: ["S"] },
+        { label: "Toggle Scroll/Snap or OCR", keys: ["S", "O"] },
         { label: "Delay 3s / Last / Hex", keys: ["D", "L", "C"] },
         { label: "Finish & stitch / Snap", keys: ["F10", "Space"] },
         { label: "Settings / Shortcuts", keys: ["Ctrl+,", "?"] },

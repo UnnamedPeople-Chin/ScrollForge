@@ -30,6 +30,7 @@ import {
   isTauriRuntime,
   listenEvent,
   manualSnap,
+  quickOcrRegion,
   setAutoScroll,
   setAutoScrollDirection,
   startScrollCapture,
@@ -47,7 +48,18 @@ import type {
 const SELECTOR_MODE_KEY = "scrollforge_selector_mode";
 const SELECTOR_ACTION_KEY = "scrollforge_selector_action";
 const LOUPE_W = 128;
-const LOUPE_H = 160;
+const LOUPE_H = 186;
+const CURSOR_TAG_W = 86;
+const CURSOR_TAG_H = 26;
+
+const ACTION_META: Record<
+  CaptureActionMode,
+  { badge: string; label: string; verb: string; icon: "scroll" | "snap" | "ocr" }
+> = {
+  scroll: { badge: "SCROLL", label: "Scroll", verb: "scroll capture", icon: "scroll" },
+  snap: { badge: "SNAP", label: "Snap", verb: "snap", icon: "snap" },
+  ocr: { badge: "OCR", label: "OCR", verb: "extract text from", icon: "ocr" },
+};
 
 function readStoredMode(): CaptureTargetMode {
   try {
@@ -154,20 +166,50 @@ export function RegionSelectorView() {
 
   const setAction = useCallback((next: CaptureActionMode) => {
     setActionState(next);
-    try {
-      localStorage.setItem(SELECTOR_ACTION_KEY, next);
-    } catch {
-      // Ignore storage access errors.
+    if (next === "scroll" || next === "snap") {
+      try {
+        localStorage.setItem(SELECTOR_ACTION_KEY, next);
+      } catch {
+        // Ignore storage access errors.
+      }
     }
   }, []);
 
   useEffect(() => {
+    let disposed = false;
+    let unlistenSetAction: (() => void) | null = null;
+
     getSelectorBackdrop()
       .then((data) => {
+        if (disposed) return;
         setBackdrop(data);
         setBackdropReady(false);
+        if (
+          data.initial_action === "scroll" ||
+          data.initial_action === "snap" ||
+          data.initial_action === "ocr"
+        ) {
+          setActionState(data.initial_action);
+        }
       })
       .catch(() => cancelCapture());
+
+    void listenEvent<string>("selector-set-action", (next) => {
+      if (disposed) return;
+      if (next === "scroll" || next === "snap" || next === "ocr") {
+        setActionState(next);
+      }
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenSetAction = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      unlistenSetAction?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -192,7 +234,11 @@ export function RegionSelectorView() {
       busyRef.current = true;
       setBusy(true);
       const promise =
-        action === "snap" ? instantCaptureRegion(payload) : startScrollCapture(payload);
+        action === "ocr"
+          ? quickOcrRegion(payload)
+          : action === "snap"
+            ? instantCaptureRegion(payload)
+            : startScrollCapture(payload);
       void promise.catch(() => {
         busyRef.current = false;
         setBusy(false);
@@ -321,6 +367,9 @@ export function RegionSelectorView() {
       } else if (lower === "s" || e.code === "KeyS") {
         e.preventDefault();
         setAction(action === "scroll" ? "snap" : "scroll");
+      } else if (lower === "o" || e.code === "KeyO") {
+        e.preventDefault();
+        setAction("ocr");
       } else if (lower === "d") {
         e.preventDefault();
         triggerDelay(e.shiftKey ? 5 : 3);
@@ -705,6 +754,13 @@ export function RegionSelectorView() {
       ? computeLoupePosition(cursor.x, cursor.y, viewport.vw, viewport.vh, LOUPE_W, LOUPE_H)
       : null;
 
+  const cursorTagPos =
+    mode !== "region" && cursor && !overBar
+      ? computeLoupePosition(cursor.x, cursor.y, viewport.vw, viewport.vh, CURSOR_TAG_W, CURSOR_TAG_H)
+      : null;
+
+  const actionMeta = ACTION_META[action];
+
   const barHidden = isDragging;
   const cursorClass =
     mode === "region" ? "cursor-crosshair" : mode === "window" ? "cursor-pointer" : "cursor-default";
@@ -769,7 +825,7 @@ export function RegionSelectorView() {
               }}
             >
               {(dragPhysRect ?? rect).width} x {(dragPhysRect ?? rect).height} px ·{" "}
-              {action === "snap" ? "Snap" : "Scroll"}
+              {actionMeta.label}
             </span>
           </div>
         ))}
@@ -801,6 +857,10 @@ export function RegionSelectorView() {
           style={{ left: loupePos.left, top: loupePos.top }}
           aria-hidden="true"
         >
+          <div className={`selector-mode-tag is-${action}`}>
+            <Icon name={actionMeta.icon} size={11} />
+            <span>{actionMeta.badge}</span>
+          </div>
           <canvas
             ref={loupeCanvasRef}
             width={110}
@@ -821,6 +881,17 @@ export function RegionSelectorView() {
                 : `${hexInfo.physX}, ${hexInfo.physY}`}
             </div>
           </div>
+        </div>
+      )}
+
+      {mode !== "region" && cursorTagPos && (
+        <div
+          className={`selector-cursor-tag selector-mode-tag is-${action} pointer-events-none`}
+          style={{ left: cursorTagPos.left, top: cursorTagPos.top }}
+          aria-hidden="true"
+        >
+          <Icon name={actionMeta.icon} size={11} />
+          <span>{actionMeta.badge}</span>
         </div>
       )}
 
@@ -889,7 +960,7 @@ export function RegionSelectorView() {
                 {Math.round(activeMonitor.scale_factor * 100)}%
               </span>
               <span className="selector-monitor-sub">
-                Click anywhere or press Enter to {action === "snap" ? "snap" : "scroll capture"}
+                Click anywhere or press Enter to {actionMeta.verb}
               </span>
             </div>
           </div>
@@ -1049,15 +1120,27 @@ export function RegionSelectorView() {
             data-pill-key="snap"
             aria-checked={action === "snap"}
             className={action === "snap" ? "on" : ""}
-            title="Instant single-frame snap into Studio (S)"
+            title="Instant single-frame snap (S)"
             onClick={() => setAction("snap")}
           >
             <Icon name="snap" size={14} />
             <span>Snap</span>
           </button>
+          <button
+            type="button"
+            role="radio"
+            data-pill-key="ocr"
+            aria-checked={action === "ocr"}
+            className={action === "ocr" ? "on" : ""}
+            title="Extract text directly to clipboard (O)"
+            onClick={() => setAction("ocr")}
+          >
+            <Icon name="ocr" size={14} />
+            <span>OCR</span>
+          </button>
           <kbd
             className="selector-kbd selector-seg-kbd"
-            title="Press S to toggle Scroll / Snap"
+            title="Press S for Scroll/Snap or O for OCR"
             aria-hidden="true"
           >
             S
@@ -1132,13 +1215,13 @@ export function RegionSelectorView() {
         }`}
       >
         {mode === "region" &&
-          "Drag anywhere · S Scroll/Snap · Shift 1:1 · Space move bar · C copy HEX · Esc cancel"}
+          "Drag anywhere · S Scroll/Snap · O Quick OCR · Shift 1:1 · Space move bar · C copy HEX · Esc cancel"}
         {mode === "window" &&
           (activeWindow
-            ? `Click to ${action === "snap" ? "snap" : "scroll capture"} window · S Scroll/Snap · 1/2/3 mode · Space move bar · Esc cancel`
-            : "Hover an open window, or press 3 for Full Screen · S Scroll/Snap · Space move bar · Esc cancel")}
+            ? `Click to ${actionMeta.verb} window · S Scroll/Snap · O OCR · 1/2/3 mode · Space move bar · Esc cancel`
+            : "Hover an open window, or press 3 for Full Screen · S Scroll/Snap · O OCR · Space move bar · Esc cancel")}
         {mode === "fullscreen" &&
-          `Click monitor or Enter to ${action === "snap" ? "snap" : "scroll capture"} · S Scroll/Snap · Space move bar · Esc cancel`}
+          `Click monitor or Enter to ${actionMeta.verb} · S Scroll/Snap · O OCR · Space move bar · Esc cancel`}
       </div>
     </div>
   );

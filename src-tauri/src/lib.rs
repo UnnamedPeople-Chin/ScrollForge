@@ -7,7 +7,7 @@ pub mod settings;
 pub mod state;
 pub mod stitcher;
 
-use capture::{get_scale_for_point, LogicalRect};
+use capture::{get_scale_for_point, HotkeyAction, HotkeyBindings, LogicalRect};
 use settings::{format_hotkey_hint, format_tray_tooltip, load_settings, parse_hotkey_spec};
 use state::{AppState, SessionState};
 use std::sync::{Arc, Mutex};
@@ -114,27 +114,44 @@ pub fn run() {
                 eprintln!("ScrollForge tray menu prewarm error: {err}");
             }
 
-            let primary_hk = parse_hotkey_spec(&loaded.capture_hotkey).ok();
-            let secondary_hk = if loaded.capture_hotkey_alt.trim().is_empty() {
+            let scroll_hk = parse_hotkey_spec(&loaded.capture_hotkey).ok();
+            let snap_hk = if loaded.capture_hotkey_alt.trim().is_empty() {
                 None
             } else {
                 parse_hotkey_spec(&loaded.capture_hotkey_alt).ok()
+            };
+            let ocr_hk = if loaded.ocr_hotkey.trim().is_empty() {
+                None
+            } else {
+                parse_hotkey_spec(&loaded.ocr_hotkey).ok()
+            };
+
+            let initial_bindings = HotkeyBindings {
+                scroll: scroll_hk,
+                snap: snap_hk,
+                ocr: ocr_hk,
+                replace_win_shift_s: loaded.replace_win_shift_s,
+                replace_print_screen: loaded.replace_print_screen,
             };
 
             let hotkey_app = app.handle().clone();
             let status_app = app.handle().clone();
             let hint_for_status = hotkey_hint;
             let hotkey_handle = capture::spawn_global_hotkey_listener(
-                primary_hk,
-                secondary_hk,
-                move || {
+                initial_bindings,
+                move |action| {
                     let h = hotkey_app.clone();
+                    let mode = match action {
+                        HotkeyAction::ScrollCapture => Some("scroll"),
+                        HotkeyAction::SnapCapture => Some("snap"),
+                        HotkeyAction::QuickOcr => Some("ocr"),
+                    };
                     tauri::async_runtime::spawn(async move {
-                        let _ = commands::trigger_region_selection(h).await;
+                        let _ = commands::trigger_region_selection_with_mode(h, mode).await;
                     });
                 },
                 move |res| {
-                    if !res.primary_ok || !res.secondary_ok {
+                    if !res.scroll_ok || !res.snap_ok || !res.ocr_ok || !res.hook_ok {
                         if let Some(tray) = status_app.tray_by_id("scrollforge-tray") {
                             let _ = tray.set_tooltip(Some(format!(
                                 "ScrollForge (hotkey conflict on {hint_for_status})"
@@ -216,6 +233,10 @@ pub fn run() {
             commands::cancel_capture,
             commands::start_scroll_capture,
             commands::instant_capture_region,
+            commands::quick_ocr_region,
+            commands::get_quick_toast_state,
+            commands::close_quick_toast,
+            commands::run_quick_toast_action,
             commands::get_capture_status,
             commands::set_auto_scroll,
             commands::set_auto_scroll_direction,

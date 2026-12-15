@@ -41,8 +41,11 @@ export function TrayMenuView() {
     document.documentElement.dataset.theme === "light" ? "light" : "dark",
   );
   const [hotkey, setHotkey] = useState<string>("F9");
-  const [hotkeyAlt, setHotkeyAlt] = useState<string>("Ctrl+Alt+S");
-  const [version, setVersion] = useState<string>("0.5.11");
+  const [hotkeyAlt, setHotkeyAlt] = useState<string>("F8");
+  const [ocrHotkey, setOcrHotkey] = useState<string>("Ctrl+Alt+O");
+  const [replaceWinShiftS, setReplaceWinShiftS] = useState<boolean>(false);
+  const [replacePrintScreen, setReplacePrintScreen] = useState<boolean>(false);
+  const [version, setVersion] = useState<string>("0.5.12");
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [updateReady, setUpdateReady] = useState<boolean>(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -79,7 +82,10 @@ export function TrayMenuView() {
       setTheme(nextTheme);
       setHotkey(st.capture_hotkey || "F9");
       setHotkeyAlt(st.capture_hotkey_alt || "");
-      setVersion(st.version || "0.5.11");
+      setOcrHotkey(st.ocr_hotkey || "");
+      setReplaceWinShiftS(Boolean(st.replace_win_shift_s));
+      setReplacePrintScreen(Boolean(st.replace_print_screen));
+      setVersion(st.version || "0.5.12");
       setUpdateVersion(st.update_version ?? null);
       setUpdateReady(Boolean(st.update_ready && st.update_version));
       applyOverlayTheme(nextTheme);
@@ -132,6 +138,9 @@ export function TrayMenuView() {
       setTheme(nextTheme);
       setHotkey(next.capture_hotkey || "F9");
       setHotkeyAlt(next.capture_hotkey_alt || "");
+      setOcrHotkey(next.ocr_hotkey || "");
+      setReplaceWinShiftS(Boolean(next.replace_win_shift_s));
+      setReplacePrintScreen(Boolean(next.replace_print_screen));
       applyOverlayTheme(nextTheme);
     })
       .then((fn) => {
@@ -241,7 +250,13 @@ export function TrayMenuView() {
     }
   };
 
-  const hotkeyTooltip = hotkeyAlt ? `${hotkey} or ${hotkeyAlt}` : hotkey;
+  const snapBadge = replaceWinShiftS
+    ? "Win+Shift+S"
+    : hotkeyAlt
+      ? hotkeyAlt
+      : replacePrintScreen
+        ? "PrtSc"
+        : "";
 
   return (
     <div
@@ -287,11 +302,11 @@ export function TrayMenuView() {
             role="menuitem"
             className="tray-item is-primary"
             style={{ "--row-i": 0 } as CSSProperties}
-            title={`Capture Area / Scroll (${hotkeyTooltip})`}
-            onClick={() => handleAction("capture")}
+            title={`Scroll Capture (${hotkey})`}
+            onClick={() => handleAction("capture_scroll")}
           >
-            <Icon name="capture" size={15} />
-            <span>Capture Area / Scroll</span>
+            <Icon name="scroll" size={15} />
+            <span>Scroll Capture</span>
             <kbd className="kbd kbd-onacc tray-kbd" aria-hidden="true">
               {hotkey}
             </kbd>
@@ -302,6 +317,40 @@ export function TrayMenuView() {
             role="menuitem"
             className="tray-item"
             style={{ "--row-i": 1 } as CSSProperties}
+            title={snapBadge ? `Snap Capture (${snapBadge})` : "Snap Capture"}
+            onClick={() => handleAction("capture_snap")}
+          >
+            <Icon name="snap" size={15} />
+            <span>Snap Capture</span>
+            {snapBadge && (
+              <kbd className="kbd tray-kbd" aria-hidden="true">
+                {snapBadge}
+              </kbd>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="tray-item"
+            style={{ "--row-i": 2 } as CSSProperties}
+            title={ocrHotkey ? `Quick OCR (${ocrHotkey})` : "Quick OCR"}
+            onClick={() => handleAction("capture_ocr")}
+          >
+            <Icon name="ocr" size={15} />
+            <span>Quick OCR</span>
+            {ocrHotkey && (
+              <kbd className="kbd tray-kbd" aria-hidden="true">
+                {ocrHotkey}
+              </kbd>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="tray-item"
+            style={{ "--row-i": 3 } as CSSProperties}
             onClick={() => handleAction("open_studio")}
           >
             <Icon name="studio" size={15} />
@@ -312,7 +361,7 @@ export function TrayMenuView() {
             type="button"
             role="menuitem"
             className="tray-item"
-            style={{ "--row-i": 2 } as CSSProperties}
+            style={{ "--row-i": 4 } as CSSProperties}
             onClick={() => handleAction("open_export_folder")}
           >
             <Icon name="folder" size={15} />
@@ -323,7 +372,7 @@ export function TrayMenuView() {
             type="button"
             role="menuitem"
             className="tray-item"
-            style={{ "--row-i": 3 } as CSSProperties}
+            style={{ "--row-i": 5 } as CSSProperties}
             onClick={() => handleAction("open_settings")}
           >
             <Icon name="settings" size={15} />
@@ -338,7 +387,7 @@ export function TrayMenuView() {
               type="button"
               role="menuitem"
               className={`tray-item is-update ${updateReady ? "is-ready" : ""}`}
-              style={{ "--row-i": 4 } as CSSProperties}
+              style={{ "--row-i": 6 } as CSSProperties}
               onClick={() => handleAction("install_update")}
             >
               <Icon name="download" size={15} />
@@ -356,7 +405,7 @@ export function TrayMenuView() {
             type="button"
             role="menuitem"
             className="tray-item is-danger"
-            style={{ "--row-i": updateVersion ? 5 : 4 } as CSSProperties}
+            style={{ "--row-i": updateVersion ? 7 : 6 } as CSSProperties}
             onClick={() => handleAction("quit")}
           >
             <Icon name="close" size={15} />
