@@ -1,5 +1,25 @@
 [
   {
+    "version": "0.5.13",
+    "date": "2026-12-18",
+    "title": "Global Scroll HUD Shortcuts & Manual Frame Snap Feedback",
+    "summary": "Added global Alt+A / Alt+S / Alt+D shortcuts during active scroll capture and fixed silent manual snap feedback on the Capture HUD.",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Added global shortcuts that work while scrolling inside any target app: Alt+A toggles Auto Scroll on/off, Alt+S captures a frame manually, and Alt+D flips scroll direction (down/up)."
+      },
+      {
+        "kind": "fixed",
+        "text": "Fixed the Capture HUD manual snap button feeling unresponsive when a frame was already captured or unchanged: relabeled it to + Frame (Alt+S), lowered the diff threshold slightly, ran grabs off the main thread, and added instant +1 / Same visual feedback."
+      },
+      {
+        "kind": "improved",
+        "text": "Added live shortcut badges directly on the Capture HUD, widened the HUD bar to avoid clipping, and listed the new scroll capture shortcuts in Settings and the Keyboard Shortcuts dialog."
+      }
+    ]
+  },
+  {
     "version": "0.5.12",
     "date": "2026-12-15",
     "title": "Dedicated Mode Hotkeys, Win+Shift+S Takeover, Quick Copy Toast, Quick OCR & Hybrid Crop",

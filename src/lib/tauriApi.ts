@@ -517,13 +517,13 @@ export async function clearRecentCaptures(): Promise<void> {
 
 export async function getAppVersion(): Promise<string> {
   if (!isTauriRuntime()) {
-    return "0.5.12";
+    return "0.5.13";
   }
   try {
     const { getVersion } = await import("@tauri-apps/api/app");
     return await getVersion();
   } catch {
-    return "0.5.12";
+    return "0.5.13";
   }
 }
 
@@ -556,7 +556,7 @@ export async function getTrayMenuState(): Promise<TrayMenuStatePayload> {
       ocr_hotkey: "Ctrl+Alt+O",
       replace_win_shift_s: false,
       replace_print_screen: false,
-      version: "0.5.12",
+      version: "0.5.13",
       update_version: null,
       update_ready: false,
     };

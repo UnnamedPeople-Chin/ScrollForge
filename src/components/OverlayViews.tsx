@@ -1301,14 +1301,35 @@ export function CaptureHudView() {
     scroll_up: false,
     reached_bottom: false,
   });
+  const [snapFeedback, setSnapFeedback] = useState<"added" | "unchanged" | null>(null);
+  const statusRef = useRef<CaptureProgressPayload>(status);
+  statusRef.current = status;
+  const lastSnapSeqRef = useRef<number>(0);
+  const snapTimerRef = useRef<number | null>(null);
   const dirPill = useSlidingIndicator(dirSegRef, status.scroll_up ? "up" : "down", true);
+
+  const applyProgress = useCallback((next: CaptureProgressPayload) => {
+    setStatus(next);
+    const seq = next.snap_seq ?? 0;
+    if (next.last_snap_result && seq > 0 && seq !== lastSnapSeqRef.current) {
+      lastSnapSeqRef.current = seq;
+      setSnapFeedback(next.last_snap_result);
+      if (snapTimerRef.current !== null) {
+        window.clearTimeout(snapTimerRef.current);
+      }
+      snapTimerRef.current = window.setTimeout(() => {
+        snapTimerRef.current = null;
+        setSnapFeedback(null);
+      }, 1100);
+    }
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.overlay = "transparent";
-    void getCaptureStatus().then(setStatus).catch(() => {});
+    void getCaptureStatus().then(applyProgress).catch(() => {});
     let disposed = false;
     let unlisten: (() => void) | null = null;
-    void listenEvent<CaptureProgressPayload>("capture-progress", setStatus).then((fn) => {
+    void listenEvent<CaptureProgressPayload>("capture-progress", applyProgress).then((fn) => {
       if (disposed) {
         fn();
       } else {
@@ -1316,15 +1337,25 @@ export function CaptureHudView() {
       }
     });
     const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      const key = e.key.toLowerCase();
       if (e.key === "Enter") {
         e.preventDefault();
         void finishScrollCapture().catch(() => {});
       } else if (e.key === "Escape") {
         e.preventDefault();
         void cancelCapture().catch(() => {});
-      } else if (e.key === " ") {
+      } else if (e.key === " " || (e.altKey && key === "s")) {
         e.preventDefault();
-        void manualSnap().catch(() => {});
+        void manualSnap().then(applyProgress).catch(() => {});
+      } else if (key === "a") {
+        e.preventDefault();
+        void setAutoScroll(!statusRef.current.auto_scroll).then(applyProgress).catch(() => {});
+      } else if (key === "d") {
+        e.preventDefault();
+        void setAutoScrollDirection(!statusRef.current.scroll_up)
+          .then(applyProgress)
+          .catch(() => {});
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1332,114 +1363,133 @@ export function CaptureHudView() {
       disposed = true;
       delete document.documentElement.dataset.overlay;
       if (unlisten) unlisten();
+      if (snapTimerRef.current !== null) {
+        window.clearTimeout(snapTimerRef.current);
+      }
       window.removeEventListener("keydown", onKey);
     };
-  }, []);
+  }, [applyProgress]);
 
   const keepUnfocused = (e: React.MouseEvent) => e.preventDefault();
+  const snapLabel =
+    snapFeedback === "added" ? "+1" : snapFeedback === "unchanged" ? "Same" : "+ Frame";
 
   return (
     <div className="capture-hud-shell">
-    <div className="capture-hud-card">
-      <button
-        type="button"
-        className={`ghost-btn ${status.auto_scroll ? "on" : ""}`}
-        aria-pressed={status.auto_scroll}
-        onMouseDown={keepUnfocused}
-        onClick={() => void setAutoScroll(!status.auto_scroll).catch(() => {})}
-      >
-        <span className="hud-toggle-pill" />
-        {status.auto_scroll && <span className="hud-live-dot" aria-hidden="true" />}
-        <span>Auto Scroll: {status.auto_scroll ? "ON" : "OFF"}</span>
-      </button>
-
-      <div
-        ref={dirSegRef}
-        className="shape-seg"
-        data-pill-ready={dirPill.ready ? "true" : undefined}
-        role="radiogroup"
-        aria-label="Auto scroll direction"
-      >
-        {dirPill.ready && dirPill.style && (
-          <span
-            className={`sliding-pill ${dirPill.animated ? "is-animated" : ""}`}
-            style={dirPill.style}
-            aria-hidden="true"
-          />
-        )}
+      <div className="capture-hud-card">
         <button
           type="button"
-          role="radio"
-          data-pill-key="down"
-          aria-checked={!status.scroll_up}
-          aria-label="Scroll down"
-          title="Auto scroll down"
-          className={!status.scroll_up ? "on" : ""}
+          className={`ghost-btn ${status.auto_scroll ? "on" : ""}`}
+          aria-pressed={status.auto_scroll}
+          title="Toggle auto scroll (Alt+A)"
           onMouseDown={keepUnfocused}
-          onClick={() => void setAutoScrollDirection(false).catch(() => {})}
+          onClick={() => void setAutoScroll(!status.auto_scroll).then(applyProgress).catch(() => {})}
         >
-          ↓
+          <span className="hud-toggle-pill" />
+          {status.auto_scroll && <span className="hud-live-dot" aria-hidden="true" />}
+          <span>Auto Scroll: {status.auto_scroll ? "ON" : "OFF"}</span>
+          <kbd className="hud-kbd">Alt+A</kbd>
         </button>
+
+        <div
+          ref={dirSegRef}
+          className="shape-seg"
+          data-pill-ready={dirPill.ready ? "true" : undefined}
+          role="radiogroup"
+          aria-label="Auto scroll direction"
+        >
+          {dirPill.ready && dirPill.style && (
+            <span
+              className={`sliding-pill ${dirPill.animated ? "is-animated" : ""}`}
+              style={dirPill.style}
+              aria-hidden="true"
+            />
+          )}
+          <button
+            type="button"
+            role="radio"
+            data-pill-key="down"
+            aria-checked={!status.scroll_up}
+            aria-label="Scroll down"
+            title="Auto scroll down (Alt+D)"
+            className={!status.scroll_up ? "on" : ""}
+            onMouseDown={keepUnfocused}
+            onClick={() => void setAutoScrollDirection(false).then(applyProgress).catch(() => {})}
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            role="radio"
+            data-pill-key="up"
+            aria-checked={Boolean(status.scroll_up)}
+            aria-label="Scroll up"
+            title="Auto scroll up (Alt+D)"
+            className={status.scroll_up ? "on" : ""}
+            onMouseDown={keepUnfocused}
+            onClick={() => void setAutoScrollDirection(true).then(applyProgress).catch(() => {})}
+          >
+            ↑
+          </button>
+        </div>
+
         <button
           type="button"
-          role="radio"
-          data-pill-key="up"
-          aria-checked={Boolean(status.scroll_up)}
-          aria-label="Scroll up"
-          title="Auto scroll up"
-          className={status.scroll_up ? "on" : ""}
+          className={`ghost-btn hud-snap-btn ${
+            snapFeedback === "added"
+              ? "is-added"
+              : snapFeedback === "unchanged"
+                ? "is-unchanged"
+                : ""
+          }`}
+          aria-label="+ Frame (Alt+S)"
+          title="Capture frame manually (Alt+S or Space)"
           onMouseDown={keepUnfocused}
-          onClick={() => void setAutoScrollDirection(true).catch(() => {})}
+          onClick={() => void manualSnap().then(applyProgress).catch(() => {})}
         >
-          ↑
+          <Icon name="snap" size={15} />
+          <span className="hud-snap-label">{snapLabel}</span>
+          <kbd className="hud-kbd">Alt+S</kbd>
+        </button>
+
+        <i className="divider-v" aria-hidden="true" />
+
+        <span className="capture-hud-status mono">
+          {status.reached_limit ? (
+            <strong style={{ color: "#C9F31D" }}>Max length reached, press F10</strong>
+          ) : status.reached_bottom ? (
+            <strong style={{ color: "#C9F31D" }}>
+              Frames: {status.frames} · {status.scroll_up ? "Top" : "Bottom"} reached (F10)
+            </strong>
+          ) : (
+            <>
+              Frames: {status.frames} · {status.width}x{status.height}
+            </>
+          )}
+        </span>
+
+        <button
+          type="button"
+          className="cta-btn"
+          style={{ marginLeft: 0 }}
+          title="Finish and stitch captured frames (F10)"
+          onMouseDown={keepUnfocused}
+          onClick={() => void finishScrollCapture().catch(() => {})}
+        >
+          <span>Finish &amp; Stitch</span>
+          <kbd className="hud-kbd is-onacc">F10</kbd>
+        </button>
+
+        <button
+          type="button"
+          className="opt-btn"
+          title="Press Esc twice to cancel capture"
+          onMouseDown={keepUnfocused}
+          onClick={() => void cancelCapture().catch(() => {})}
+        >
+          Esc ×2
         </button>
       </div>
-
-      <button
-        type="button"
-        className="ghost-btn"
-        onMouseDown={keepUnfocused}
-        onClick={() => void manualSnap().catch(() => {})}
-      >
-        <Icon name="snap" size={16} />
-        <span>Snap</span>
-      </button>
-
-      <i className="divider-v" aria-hidden="true" />
-
-      <span className="capture-hud-status mono">
-        {status.reached_limit ? (
-          <strong style={{ color: "#C9F31D" }}>Max length reached, press F10</strong>
-        ) : status.reached_bottom ? (
-          <strong style={{ color: "#C9F31D" }}>
-            Frames: {status.frames} · {status.scroll_up ? "Top" : "Bottom"} reached (F10)
-          </strong>
-        ) : (
-          <>
-            Frames: {status.frames} · {status.width}x{status.height}
-          </>
-        )}
-      </span>
-
-      <button
-        type="button"
-        className="cta-btn"
-        style={{ marginLeft: 0 }}
-        onMouseDown={keepUnfocused}
-        onClick={() => void finishScrollCapture().catch(() => {})}
-      >
-        Finish &amp; Stitch (F10)
-      </button>
-
-      <button
-        type="button"
-        className="opt-btn"
-        onMouseDown={keepUnfocused}
-        onClick={() => void cancelCapture().catch(() => {})}
-      >
-        Esc ×2 to cancel
-      </button>
-    </div>
     </div>
   );
 }

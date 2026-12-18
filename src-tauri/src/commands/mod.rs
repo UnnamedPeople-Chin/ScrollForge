@@ -172,6 +172,60 @@ pub struct CaptureProgressPayload {
     pub scroll_up: bool,
     pub reached_bottom: bool,
     pub reached_limit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_snap_result: Option<String>,
+    #[serde(default)]
+    pub snap_seq: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HudShortcutAction {
+    ToggleAutoScroll,
+    ManualSnap,
+    FlipDirection,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct HudAltKeyState {
+    prev_a: bool,
+    prev_s: bool,
+    prev_d: bool,
+}
+
+impl HudAltKeyState {
+    fn poll(
+        &mut self,
+        alt_down: bool,
+        ctrl_down: bool,
+        a: (bool, bool),
+        s: (bool, bool),
+        d: (bool, bool),
+    ) -> Option<HudShortcutAction> {
+        let a_edge = (!self.prev_a && a.0) || a.1;
+        let s_edge = (!self.prev_s && s.0) || s.1;
+        let d_edge = (!self.prev_d && d.0) || d.1;
+        self.prev_a = a.0;
+        self.prev_s = s.0;
+        self.prev_d = d.0;
+        if !alt_down || ctrl_down {
+            return None;
+        }
+        if a_edge {
+            Some(HudShortcutAction::ToggleAutoScroll)
+        } else if s_edge {
+            Some(HudShortcutAction::ManualSnap)
+        } else if d_edge {
+            Some(HudShortcutAction::FlipDirection)
+        } else {
+            None
+        }
+    }
+}
+
+const MANUAL_SNAP_DIFF_THRESHOLD: f32 = 0.5;
+
+fn should_accept_manual_snap(mae: Option<f32>) -> bool {
+    mae.map(|v| v > MANUAL_SNAP_DIFF_THRESHOLD).unwrap_or(true)
 }
 
 pub const TRAY_MENU_LOGICAL_W: f64 = 304.0;
@@ -1576,7 +1630,7 @@ async fn setup_scroll_capture_inner(
         get_monitor_work_rect_physical(phys_rect.x + phys_rect.width / 2, phys_rect.y + phys_rect.height / 2);
     let all_monitors = get_all_monitor_work_rects_physical();
 
-    let hud_w_logical = 840.0_f64;
+    let hud_w_logical = 920.0_f64;
     let hud_h_logical = 64.0_f64;
     let hud_w_phys = ((hud_w_logical * scale).round() as i32).min((primary_avail.width - 16).max(320));
     let hud_h_phys = (hud_h_logical * scale).round() as i32;
@@ -1643,6 +1697,8 @@ async fn setup_scroll_capture_inner(
             scroll_up: false,
             reached_bottom: false,
             reached_limit: false,
+            last_snap_result: None,
+            snap_seq: 0,
         },
     );
 
@@ -1651,6 +1707,9 @@ async fn setup_scroll_capture_inner(
         // Clear any stale async key press bits before starting capture polling.
         let _ = get_key_state_flags(0x1B);
         let _ = get_key_state_flags(0x79);
+        let _ = get_key_state_flags(0x41);
+        let _ = get_key_state_flags(0x53);
+        let _ = get_key_state_flags(0x44);
 
         let mut last_grab_opt = None;
         for _ in 0..3 {
@@ -1686,6 +1745,7 @@ async fn setup_scroll_capture_inner(
         let mut prev_esc_down = false;
         let mut prev_f10_down = false;
         let mut last_esc_tap: Option<Instant> = None;
+        let mut hud_alt_keys = HudAltKeyState::default();
 
         while running_flag.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(100));
@@ -1746,6 +1806,29 @@ async fn setup_scroll_capture_inner(
                     });
                 }
                 break;
+            }
+
+            // Global HUD shortcuts during active scroll capture (Alt+A, Alt+S, Alt+D).
+            if let Some(action) = hud_alt_keys.poll(
+                is_key_pressed(0x12),
+                is_key_pressed(0x11),
+                get_key_state_flags(0x41),
+                get_key_state_flags(0x53),
+                get_key_state_flags(0x44),
+            ) {
+                match action {
+                    HudShortcutAction::ToggleAutoScroll => {
+                        let next = !auto_flag.load(Ordering::SeqCst);
+                        let _ = perform_set_auto_scroll(&app_handle, next);
+                    }
+                    HudShortcutAction::ManualSnap => {
+                        let _ = perform_manual_snap(&app_handle);
+                    }
+                    HudShortcutAction::FlipDirection => {
+                        let next_up = !up_flag.load(Ordering::SeqCst);
+                        let _ = perform_set_auto_scroll_direction(&app_handle, next_up);
+                    }
+                }
             }
 
             let Ok(curr) =
@@ -1817,6 +1900,8 @@ async fn setup_scroll_capture_inner(
                             scroll_up: up_flag.load(Ordering::SeqCst),
                             reached_bottom: false,
                             reached_limit,
+                            last_snap_result: None,
+                            snap_seq: 0,
                         },
                     );
                 }
@@ -1862,6 +1947,8 @@ async fn setup_scroll_capture_inner(
                                 scroll_up: up_flag.load(Ordering::SeqCst),
                                 reached_bottom: true,
                                 reached_limit: false,
+                                last_snap_result: None,
+                                snap_seq: 0,
                             },
                         );
                         continue;
@@ -2560,16 +2647,17 @@ pub fn get_capture_status(state: State<'_, AppState>) -> Result<CaptureProgressP
         scroll_up: guard.auto_scroll_up.load(Ordering::SeqCst),
         reached_bottom: false,
         reached_limit: false,
+        last_snap_result: None,
+        snap_seq: guard.manual_snap_seq,
     })
 }
 
-#[tauri::command]
-pub fn set_auto_scroll(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    enabled: bool,
-) -> Result<CaptureProgressPayload, String> {
+fn perform_set_auto_scroll(app: &AppHandle, enabled: bool) -> Result<CaptureProgressPayload, String> {
+    let state = app.state::<AppState>();
     let guard = lock_state(&state);
+    if guard.phase != CapturePhase::Capturing {
+        return Err("No active capture session".to_string());
+    }
     guard.auto_scroll.store(enabled, Ordering::SeqCst);
     let (width, height) = guard
         .active_region
@@ -2583,6 +2671,8 @@ pub fn set_auto_scroll(
         scroll_up: guard.auto_scroll_up.load(Ordering::SeqCst),
         reached_bottom: false,
         reached_limit: false,
+        last_snap_result: None,
+        snap_seq: guard.manual_snap_seq,
     };
     let target_hwnd = guard.active_target_hwnd;
     drop(guard);
@@ -2596,12 +2686,19 @@ pub fn set_auto_scroll(
 }
 
 #[tauri::command]
-pub fn set_auto_scroll_direction(
-    app: AppHandle,
-    state: State<'_, AppState>,
+pub fn set_auto_scroll(app: AppHandle, enabled: bool) -> Result<CaptureProgressPayload, String> {
+    perform_set_auto_scroll(&app, enabled)
+}
+
+fn perform_set_auto_scroll_direction(
+    app: &AppHandle,
     up: bool,
 ) -> Result<CaptureProgressPayload, String> {
+    let state = app.state::<AppState>();
     let guard = lock_state(&state);
+    if guard.phase != CapturePhase::Capturing {
+        return Err("No active capture session".to_string());
+    }
     guard.auto_scroll_up.store(up, Ordering::SeqCst);
     let (width, height) = guard
         .active_region
@@ -2615,13 +2712,24 @@ pub fn set_auto_scroll_direction(
         scroll_up: up,
         reached_bottom: false,
         reached_limit: false,
+        last_snap_result: None,
+        snap_seq: guard.manual_snap_seq,
     };
+    drop(guard);
     let _ = app.emit("capture-progress", payload.clone());
     Ok(payload)
 }
 
 #[tauri::command]
-pub fn manual_snap(app: AppHandle, state: State<'_, AppState>) -> Result<CaptureProgressPayload, String> {
+pub fn set_auto_scroll_direction(
+    app: AppHandle,
+    up: bool,
+) -> Result<CaptureProgressPayload, String> {
+    perform_set_auto_scroll_direction(&app, up)
+}
+
+fn perform_manual_snap(app: &AppHandle) -> Result<CaptureProgressPayload, String> {
+    let state = app.state::<AppState>();
     let (region, hud_rect, hud_excluded) = {
         let guard = lock_state(&state);
         if guard.phase != CapturePhase::Capturing {
@@ -2633,20 +2741,18 @@ pub fn manual_snap(app: AppHandle, state: State<'_, AppState>) -> Result<Capture
         (region, guard.hud_rect, guard.hud_excluded)
     };
 
-    let curr = grab_with_hud_guard(&app, region.physical, hud_rect, hud_excluded)?;
+    let curr = grab_with_hud_guard(app, region.physical, hud_rect, hud_excluded)?;
 
     let mut guard = lock_state(&state);
     if guard.phase != CapturePhase::Capturing {
         return Err("Capture session ended".to_string());
     }
-    let should_push = guard
-        .raw_frames
-        .last()
-        .map(|prev| frame_diff_mae(&curr, prev) > 1.0)
-        .unwrap_or(true);
+    let mae = guard.raw_frames.last().map(|prev| frame_diff_mae(&curr, prev));
+    let should_push = should_accept_manual_snap(mae);
     if should_push {
         guard.raw_frames.push(curr);
     }
+    guard.manual_snap_seq = guard.manual_snap_seq.wrapping_add(1).max(1);
 
     let payload = CaptureProgressPayload {
         frames: guard.raw_frames.len(),
@@ -2656,9 +2762,19 @@ pub fn manual_snap(app: AppHandle, state: State<'_, AppState>) -> Result<Capture
         scroll_up: guard.auto_scroll_up.load(Ordering::SeqCst),
         reached_bottom: false,
         reached_limit: false,
+        last_snap_result: Some(if should_push { "added" } else { "unchanged" }.to_string()),
+        snap_seq: guard.manual_snap_seq,
     };
+    drop(guard);
     let _ = app.emit("capture-progress", payload.clone());
     Ok(payload)
+}
+
+#[tauri::command]
+pub async fn manual_snap(app: AppHandle) -> Result<CaptureProgressPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || perform_manual_snap(&app))
+        .await
+        .map_err(|e| format!("Manual snap task failed: {e}"))?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3871,5 +3987,42 @@ mod tests {
         assert_eq!(normalize_selector_action(Some("ocr")), Some("ocr"));
         assert_eq!(normalize_selector_action(Some("invalid")), None);
         assert_eq!(normalize_selector_action(None), None);
+    }
+
+    #[test]
+    fn hud_alt_key_state_detects_edges_ignores_holds_altgr_and_stale_taps() {
+        let mut st = HudAltKeyState::default();
+        // Plain 'A' without Alt does not fire and is consumed.
+        assert_eq!(st.poll(false, false, (false, true), (false, false), (false, false)), None);
+        // Pressing Alt afterwards must not trigger a stale tap.
+        assert_eq!(st.poll(true, false, (false, false), (false, false), (false, false)), None);
+        // Alt+A fires once on rising edge, not while held.
+        assert_eq!(
+            st.poll(true, false, (true, true), (false, false), (false, false)),
+            Some(HudShortcutAction::ToggleAutoScroll)
+        );
+        assert_eq!(st.poll(true, false, (true, false), (false, false), (false, false)), None);
+        // Release A.
+        assert_eq!(st.poll(true, false, (false, false), (false, false), (false, false)), None);
+        // AltGr (Ctrl+Alt) is ignored.
+        assert_eq!(st.poll(true, true, (false, false), (true, true), (false, false)), None);
+        // Release S, then Alt+S fires ManualSnap and Alt+D fires FlipDirection.
+        assert_eq!(st.poll(true, false, (false, false), (false, false), (false, false)), None);
+        assert_eq!(
+            st.poll(true, false, (false, false), (true, false), (false, false)),
+            Some(HudShortcutAction::ManualSnap)
+        );
+        assert_eq!(
+            st.poll(true, false, (false, false), (true, false), (false, true)),
+            Some(HudShortcutAction::FlipDirection)
+        );
+    }
+
+    #[test]
+    fn should_accept_manual_snap_respects_threshold() {
+        assert!(should_accept_manual_snap(None));
+        assert!(!should_accept_manual_snap(Some(0.0)));
+        assert!(!should_accept_manual_snap(Some(0.5)));
+        assert!(should_accept_manual_snap(Some(0.51)));
     }
 }

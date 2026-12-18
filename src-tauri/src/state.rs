@@ -101,6 +101,7 @@ pub struct SessionState {
     pub quick_toast_payload: Option<QuickToastPayload>,
     pub quick_toast_capture: Option<CaptureCompletedPayload>,
     pub quick_toast_image: Option<RgbaImage>,
+    pub manual_snap_seq: u64,
 }
 
 impl SessionState {
@@ -148,6 +149,7 @@ impl SessionState {
             quick_toast_payload: None,
             quick_toast_capture: None,
             quick_toast_image: None,
+            manual_snap_seq: 0,
         }
     }
 }

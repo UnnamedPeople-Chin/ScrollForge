@@ -2612,6 +2612,50 @@ textarea:focus-visible {
   padding: 0 9px;
 }
 
+.hud-kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 2px;
+  border-radius: 5px;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--tx2);
+  background: color-mix(in srgb, var(--tx) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tx) 14%, transparent);
+}
+
+.hud-kbd.is-onacc {
+  color: #0B0B0B;
+  background: rgba(11, 11, 11, 0.14);
+  border-color: rgba(11, 11, 11, 0.24);
+}
+
+.hud-snap-btn {
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.hud-snap-label {
+  display: inline-block;
+  min-width: 50px;
+  text-align: center;
+}
+
+.hud-snap-btn.is-added {
+  color: #C9F31D;
+  border-color: rgba(201, 243, 29, 0.65);
+  background: rgba(201, 243, 29, 0.14);
+}
+
+.hud-snap-btn.is-unchanged {
+  color: #FFC83D;
+  border-color: rgba(255, 200, 61, 0.5);
+  background: rgba(255, 200, 61, 0.12);
+}
+
 .capture-hud-card .cta-btn {
   padding: 0 12px;
 }

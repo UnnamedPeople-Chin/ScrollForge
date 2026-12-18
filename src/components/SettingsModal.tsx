@@ -556,6 +556,18 @@ export function SettingsModal({
               </div>
 
               <div className="shortcut-item">
+                <span>Auto scroll on/off</span>
+                <kbd className="kbd">Alt+A</kbd>
+              </div>
+              <div className="shortcut-item">
+                <span>Add frame manually</span>
+                <kbd className="kbd">Alt+S</kbd>
+              </div>
+              <div className="shortcut-item">
+                <span>Flip scroll direction</span>
+                <kbd className="kbd">Alt+D</kbd>
+              </div>
+              <div className="shortcut-item">
                 <span>Finish &amp; stitch</span>
                 <kbd className="kbd">F10</kbd>
               </div>

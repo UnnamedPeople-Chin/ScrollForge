@@ -241,6 +241,8 @@ export interface CaptureCompletedPayload {
   reached_limit?: boolean;
 }
 
+export type ManualSnapResult = "added" | "unchanged";
+
 export interface CaptureProgressPayload {
   frames: number;
   width: number;
@@ -249,6 +251,8 @@ export interface CaptureProgressPayload {
   scroll_up?: boolean;
   reached_bottom: boolean;
   reached_limit?: boolean;
+  last_snap_result?: ManualSnapResult | null;
+  snap_seq?: number;
 }
 
 export interface VirtualBounds {

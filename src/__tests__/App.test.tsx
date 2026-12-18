@@ -322,14 +322,14 @@ describe("ScrollForge Studio App", () => {
       ocr_hotkey: "Ctrl+Alt+O",
       replace_win_shift_s: true,
       replace_print_screen: false,
-      version: "0.5.12",
-      update_version: "0.5.13",
+      version: "0.5.13",
+      update_version: "0.5.14",
       update_ready: true,
     });
     try {
       render(<TrayMenuView />);
       expect(
-        await screen.findByRole("menuitem", { name: /Restart to update v0\.5\.13/i }),
+        await screen.findByRole("menuitem", { name: /Restart to update v0\.5\.14/i }),
       ).toBeInTheDocument();
       expect(screen.getByText("Win+Shift+S")).toBeInTheDocument();
     } finally {
@@ -431,18 +431,16 @@ describe("ScrollForge Studio App", () => {
   });
 
   it("auto-opens What's New dialog once after an update and toggles earlier releases", async () => {
-    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.11");
+    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.12");
     render(<App />);
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(screen.getByText("Updated from v0.5.11")).toBeInTheDocument();
+    expect(screen.getByText("Updated from v0.5.12")).toBeInTheDocument();
     expect(
-      screen.getByText(
-        "Dedicated Mode Hotkeys, Win+Shift+S Takeover, Quick Copy Toast, Quick OCR & Hybrid Crop",
-      ),
+      screen.getByText("Global Scroll HUD Shortcuts & Manual Frame Snap Feedback"),
     ).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.12");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.13");
 
     const toggleBtn = screen.getByRole("button", { name: /Show earlier releases/i });
     fireEvent.click(toggleBtn);
@@ -462,7 +460,7 @@ describe("ScrollForge Studio App", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.12");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.13");
   });
 
   it("renders RegionSelectorView with target modes, scroll/snap switch, and keyboard switching", async () => {
@@ -632,6 +630,52 @@ describe("ScrollForge Studio App", () => {
       expect(await screen.findByText(/Frames: 4 \u00b7 Top reached \(F10\)/)).toBeInTheDocument();
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it("shows +1 and Same feedback on CaptureHudView manual snap and supports A/D shortcuts", async () => {
+    const base = {
+      frames: 1,
+      width: 900,
+      height: 700,
+      auto_scroll: false,
+      scroll_up: false,
+      reached_bottom: false,
+      reached_limit: false,
+    };
+    const statusSpy = vi.spyOn(tauriApi, "getCaptureStatus").mockResolvedValue(base);
+    const snapSpy = vi
+      .spyOn(tauriApi, "manualSnap")
+      .mockResolvedValueOnce({ ...base, frames: 2, last_snap_result: "added", snap_seq: 1 })
+      .mockResolvedValueOnce({ ...base, frames: 2, last_snap_result: "unchanged", snap_seq: 2 });
+    const autoSpy = vi
+      .spyOn(tauriApi, "setAutoScroll")
+      .mockResolvedValue({ ...base, auto_scroll: true });
+    const dirSpy = vi
+      .spyOn(tauriApi, "setAutoScrollDirection")
+      .mockResolvedValue({ ...base, scroll_up: true });
+    try {
+      render(<CaptureHudView />);
+      const snapBtn = await screen.findByRole("button", { name: /\+ Frame/i });
+      expect(screen.getByText("Alt+A")).toBeInTheDocument();
+      expect(screen.getByText("Alt+S")).toBeInTheDocument();
+
+      fireEvent.click(snapBtn);
+      expect(await screen.findByText("+1")).toBeInTheDocument();
+
+      fireEvent.click(snapBtn);
+      expect(await screen.findByText("Same")).toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "a" });
+      expect(autoSpy).toHaveBeenCalledWith(true);
+
+      fireEvent.keyDown(window, { key: "d" });
+      expect(dirSpy).toHaveBeenCalledWith(true);
+    } finally {
+      statusSpy.mockRestore();
+      snapSpy.mockRestore();
+      autoSpy.mockRestore();
+      dirSpy.mockRestore();
     }
   });
 

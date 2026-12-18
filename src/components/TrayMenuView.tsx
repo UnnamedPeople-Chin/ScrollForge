@@ -45,7 +45,7 @@ export function TrayMenuView() {
   const [ocrHotkey, setOcrHotkey] = useState<string>("Ctrl+Alt+O");
   const [replaceWinShiftS, setReplaceWinShiftS] = useState<boolean>(false);
   const [replacePrintScreen, setReplacePrintScreen] = useState<boolean>(false);
-  const [version, setVersion] = useState<string>("0.5.12");
+  const [version, setVersion] = useState<string>("0.5.13");
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [updateReady, setUpdateReady] = useState<boolean>(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -85,7 +85,7 @@ export function TrayMenuView() {
       setOcrHotkey(st.ocr_hotkey || "");
       setReplaceWinShiftS(Boolean(st.replace_win_shift_s));
       setReplacePrintScreen(Boolean(st.replace_print_screen));
-      setVersion(st.version || "0.5.12");
+      setVersion(st.version || "0.5.13");
       setUpdateVersion(st.update_version ?? null);
       setUpdateReady(Boolean(st.update_ready && st.update_version));
       applyOverlayTheme(nextTheme);
