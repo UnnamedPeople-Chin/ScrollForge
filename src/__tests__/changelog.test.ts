@@ -53,11 +53,17 @@ describe("changelog helpers", () => {
   });
 
   it("collects release notes for single-step and multi-version upgrades", () => {
-    const single = getChangesSince("0.5.13", "0.5.12");
-    expect(single.map((r) => r.version)).toEqual(["0.5.13"]);
+    const single = getChangesSince("0.5.14", "0.5.13");
+    expect(single.map((r) => r.version)).toEqual(["0.5.14"]);
 
-    const multi = getChangesSince("0.5.13", "0.5.9");
-    expect(multi.map((r) => r.version)).toEqual(["0.5.13", "0.5.12", "0.5.11", "0.5.10"]);
+    const multi = getChangesSince("0.5.14", "0.5.9");
+    expect(multi.map((r) => r.version)).toEqual([
+      "0.5.14",
+      "0.5.13",
+      "0.5.12",
+      "0.5.11",
+      "0.5.10",
+    ]);
 
     const fallback = getChangesSince("9.9.9", null);
     expect(fallback.map((r) => r.version)).toEqual([CHANGELOG_RELEASES[0].version]);
@@ -68,7 +74,7 @@ describe("changelog helpers", () => {
     expect(readPriorInstallMarker()).toBe(false);
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.13",
+        currentVersion: "0.5.14",
         hadPriorInstall: false,
       }),
     ).toEqual({
@@ -82,7 +88,7 @@ describe("changelog helpers", () => {
     expect(readPriorInstallMarker()).toBe(true);
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.13",
+        currentVersion: "0.5.14",
         hadPriorInstall: true,
       }),
     ).toEqual({
@@ -91,11 +97,11 @@ describe("changelog helpers", () => {
       shouldRecordSilently: false,
     });
 
-    // Upgrade from tracked previous version 0.5.10 -> 0.5.13.
+    // Upgrade from tracked previous version 0.5.10 -> 0.5.14.
     localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.10");
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.13",
+        currentVersion: "0.5.14",
         hadPriorInstall: true,
       }),
     ).toEqual({
@@ -109,7 +115,7 @@ describe("changelog helpers", () => {
     expect(localStorage.getItem(JUST_UPDATED_FROM_KEY)).toBe("0.5.9");
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.13",
+        currentVersion: "0.5.14",
         hadPriorInstall: true,
       }),
     ).toEqual({
@@ -119,11 +125,11 @@ describe("changelog helpers", () => {
     });
 
     // After marking seen, subsequent launches stay quiet and clear pending flag.
-    markVersionSeen("0.5.13");
+    markVersionSeen("0.5.14");
     expect(localStorage.getItem(JUST_UPDATED_FROM_KEY)).toBeNull();
     expect(
       detectPostUpdate({
-        currentVersion: "0.5.13",
+        currentVersion: "0.5.14",
         hadPriorInstall: true,
       }),
     ).toEqual({

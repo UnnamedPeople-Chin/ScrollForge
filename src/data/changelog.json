@@ -1,5 +1,41 @@
 [
   {
+    "version": "0.5.14",
+    "date": "2026-12-25",
+    "title": "Reliable Stitching, Blur Types & New Start Screen",
+    "summary": "Long tables, product grids and pages with a playing video now keep every row when auto-scrolled, Blur comes in four types you can change after placing, and the start screen is redesigned.",
+    "changes": [
+      {
+        "kind": "fixed",
+        "text": "Fixed scroll captures silently losing table rows and product cards that look alike, and repeating parts of a page while a video was playing."
+      },
+      {
+        "kind": "new",
+        "text": "Added blur types: Pixelate, Smooth, Frosted, and Solid, drawn as a rectangle or an ellipse. Use Solid for passwords and other text that must stay hidden."
+      },
+      {
+        "kind": "new",
+        "text": "A placed blur can now be changed: click it with Select to switch its type, shape, colour, or strength."
+      },
+      {
+        "kind": "improved",
+        "text": "Frames that do not overlap are now marked as a gap far more often instead of being joined without a warning. Scroll more slowly, or use auto-scroll, to avoid gaps."
+      },
+      {
+        "kind": "fixed",
+        "text": "Fixed the Seams panel moving or dropping the wrong frame, the nudge buttons doing nothing on a gap, and seam edits erasing your drawings and undo history."
+      },
+      {
+        "kind": "fixed",
+        "text": "Fixed blurred black text turning blue and orange."
+      },
+      {
+        "kind": "improved",
+        "text": "Redesigned the start screen and named recent captures by date and time so they are easier to tell apart."
+      }
+    ]
+  },
+  {
     "version": "0.5.13",
     "date": "2026-12-18",
     "title": "Global Scroll HUD Shortcuts & Manual Frame Snap Feedback",

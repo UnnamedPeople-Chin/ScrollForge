@@ -329,14 +329,14 @@ describe("ScrollForge Studio App", () => {
       ocr_hotkey: "Ctrl+Alt+O",
       replace_win_shift_s: true,
       replace_print_screen: false,
-      version: "0.5.13",
-      update_version: "0.5.14",
+      version: "0.5.14",
+      update_version: "0.5.15",
       update_ready: true,
     });
     try {
       render(<TrayMenuView />);
       expect(
-        await screen.findByRole("menuitem", { name: /Restart to update v0\.5\.14/i }),
+        await screen.findByRole("menuitem", { name: /Restart to update v0\.5\.15/i }),
       ).toBeInTheDocument();
       expect(screen.getByText("Win+Shift+S")).toBeInTheDocument();
     } finally {
@@ -449,16 +449,16 @@ describe("ScrollForge Studio App", () => {
   });
 
   it("auto-opens What's New dialog once after an update and toggles earlier releases", async () => {
-    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.12");
+    localStorage.setItem(LAST_SEEN_VERSION_KEY, "0.5.13");
     render(<App />);
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(screen.getByText("Updated from v0.5.12")).toBeInTheDocument();
+    expect(screen.getByText("Updated from v0.5.13")).toBeInTheDocument();
     expect(
-      screen.getByText("Global Scroll HUD Shortcuts & Manual Frame Snap Feedback"),
+      screen.getByText("Reliable Stitching, Blur Types & New Start Screen"),
     ).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.13");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.14");
 
     const toggleBtn = screen.getByRole("button", { name: /Show earlier releases/i });
     fireEvent.click(toggleBtn);
@@ -478,7 +478,7 @@ describe("ScrollForge Studio App", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "What's New" });
     expect(dialog).toBeInTheDocument();
-    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.13");
+    expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.5.14");
   });
 
   it("renders RegionSelectorView with target modes, scroll/snap switch, and keyboard switching", async () => {
