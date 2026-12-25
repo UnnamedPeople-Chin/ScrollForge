@@ -38,7 +38,7 @@ use crate::settings::{format_tray_tooltip, parse_hotkey_spec, save_settings, App
 use crate::state::{
     AppState, CaptureCompletedPayload, CapturePhase, ImagePayload, QuickToastPayload, SessionState,
 };
-use crate::stitcher::{ScrollStitcher, MAX_OUTPUT_H};
+use crate::stitcher::{ScrollStitcher, StitchResult, MAX_OUTPUT_H};
 
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
 
@@ -2195,6 +2195,7 @@ pub async fn instant_capture_region(
             height: h,
             used_frames: 1,
             seam_ys: Vec::new(),
+            seam_frames: Vec::new(),
             gaps: Vec::new(),
             filename: filename.clone(),
             reached_limit: false,
@@ -2263,7 +2264,7 @@ pub async fn instant_capture_region(
     }
 
     let raw_frames = vec![image.clone()];
-    record_and_emit_capture(&app, image, raw_frames, scale, 1, Vec::new(), Vec::new(), false)
+    record_and_emit_capture(&app, image, raw_frames, scale, 1, Vec::new(), Vec::new(), Vec::new(), false)
 }
 
 #[tauri::command]
@@ -2331,6 +2332,7 @@ pub async fn quick_ocr_region(
         height: h,
         used_frames: 1,
         seam_ys: Vec::new(),
+        seam_frames: Vec::new(),
         gaps: Vec::new(),
         filename: filename.clone(),
         reached_limit: false,
@@ -2785,6 +2787,7 @@ fn record_and_emit_capture(
     scale: f64,
     used_frames: usize,
     seam_ys: Vec<u32>,
+    seam_frames: Vec<usize>,
     gaps: Vec<crate::stitcher::SeamGap>,
     reached_limit: bool,
 ) -> Result<CaptureCompletedPayload, String> {
@@ -2819,6 +2822,7 @@ fn record_and_emit_capture(
         height: h,
         used_frames,
         seam_ys,
+        seam_frames,
         gaps,
         filename: filename.clone(),
         reached_limit,
@@ -2919,6 +2923,7 @@ async fn finish_inner(app: AppHandle) -> Result<CaptureCompletedPayload, String>
         scale,
         res.used_frames,
         res.seam_ys,
+        res.seam_frames,
         res.gaps,
         res.reached_limit,
     )
@@ -3333,7 +3338,35 @@ pub fn get_session_frames_meta(state: State<'_, AppState>) -> Result<SessionFram
     })
 }
 
-#[tauri::command]
+/// Stitches `frames` minus the dropped ones. Nudges, seams and gaps all use the original indices.
+fn stitch_without(
+    stitcher: &ScrollStitcher,
+    frames: &[RgbaImage],
+    dropped: &[usize],
+    nudges: &HashMap<usize, i32>,
+) -> Result<StitchResult, String> {
+    let kept: Vec<usize> = (0..frames.len()).filter(|i| !dropped.contains(i)).collect();
+    if kept.is_empty() {
+        return Err("Cannot drop every captured frame".to_string());
+    }
+    let images: Vec<RgbaImage> = kept.iter().map(|&i| frames[i].clone()).collect();
+    let nudges = kept
+        .iter()
+        .enumerate()
+        .filter_map(|(pos, i)| nudges.get(i).map(|n| (pos, *n)))
+        .collect();
+    let mut res = stitcher.stitch_with_overrides(&images, &nudges)?;
+    for frame in &mut res.seam_frames {
+        *frame = kept[*frame];
+    }
+    for gap in &mut res.gaps {
+        gap.frame_index = kept[gap.frame_index];
+    }
+    Ok(res)
+}
+
+// Runs off the main thread: re-stitching a long capture would freeze the window.
+#[tauri::command(async)]
 pub fn restitch_session(
     state: State<'_, AppState>,
     dropped_indices: Vec<usize>,
@@ -3362,19 +3395,9 @@ pub fn restitch_session(
         )
     };
 
-    let filtered: Vec<RgbaImage> = raw_frames
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| !dropped_indices.contains(idx))
-        .map(|(_, f)| f.clone())
-        .collect();
-    if filtered.is_empty() {
-        return Err("Cannot drop every captured frame".to_string());
-    }
-
     let mut stitcher = ScrollStitcher::with_scale(scale);
     stitcher.min_confidence = min_conf;
-    let res = stitcher.stitch_with_overrides(&filtered, &overlap_nudges)?;
+    let res = stitch_without(&stitcher, &raw_frames, &dropped_indices, &overlap_nudges)?;
     let (w, h) = res.image.dimensions();
     let png_bytes = encode_rgba_as_png(&res.image)?;
 
@@ -3389,6 +3412,7 @@ pub fn restitch_session(
         height: h,
         used_frames: res.used_frames,
         seam_ys: res.seam_ys,
+        seam_frames: res.seam_frames,
         gaps: res.gaps,
         filename: prev_name,
         reached_limit: res.reached_limit,
@@ -4024,5 +4048,24 @@ mod tests {
         assert!(!should_accept_manual_snap(Some(0.0)));
         assert!(!should_accept_manual_snap(Some(0.5)));
         assert!(should_accept_manual_snap(Some(0.51)));
+    }
+
+    #[test]
+    fn dropping_a_frame_keeps_nudges_on_their_own_frame() {
+        let page = RgbaImage::from_fn(300, 900, |x, y| {
+            let v = ((x / 9 + 1) * (y / 7 + 3) * 37 % 251) as u8;
+            image::Rgba([v, v.wrapping_mul(3), 255 - v, 255])
+        });
+        let at = |y| image::imageops::crop_imm(&page, 0, y, 300, 300).to_image();
+        let frames = vec![at(0), at(100), at(200), at(350)];
+        let stitcher = ScrollStitcher::default();
+        let plain = stitch_without(&stitcher, &frames, &[1], &HashMap::new()).expect("stitch");
+        assert_eq!(plain.seam_frames, vec![2, 3]);
+        assert_eq!(plain.image.height(), 650);
+        let nudged =
+            stitch_without(&stitcher, &frames, &[1], &HashMap::from([(3, 4)])).expect("stitch");
+        assert_eq!(nudged.seam_ys[0], plain.seam_ys[0]);
+        assert_eq!(nudged.image.height(), 646);
+        assert!(stitch_without(&stitcher, &frames, &[0, 1, 2, 3], &HashMap::new()).is_err());
     }
 }

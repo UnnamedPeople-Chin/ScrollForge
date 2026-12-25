@@ -35,6 +35,7 @@ pub struct CaptureCompletedPayload {
     pub height: u32,
     pub used_frames: usize,
     pub seam_ys: Vec<u32>,
+    pub seam_frames: Vec<usize>,
     pub gaps: Vec<SeamGap>,
     pub filename: String,
     pub reached_limit: bool,

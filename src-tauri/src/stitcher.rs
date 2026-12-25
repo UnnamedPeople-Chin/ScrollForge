@@ -2,6 +2,10 @@ use image::{Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+const TILE_W: usize = 32;
+const TILE_H: usize = 12;
+const MIN_EXACT_OVERLAP: u32 = 16;
+
 pub const MAX_OUTPUT_H: u32 = 30_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -17,6 +21,8 @@ pub struct StitchResult {
     pub gaps: Vec<SeamGap>,
     pub used_frames: usize,
     pub seam_ys: Vec<u32>,
+    /// Input frame index that starts at each seam, in the same order as `seam_ys`.
+    pub seam_frames: Vec<usize>,
     pub reached_limit: bool,
 }
 
@@ -74,7 +80,7 @@ impl ScrollStitcher {
             }
         }
 
-        let mut kept = self.drop_duplicate_frames(frames);
+        let (mut kept, mut source) = self.drop_duplicate_frames(frames);
         if kept.len() == 1 {
             let mut img = kept[0].clone();
             let reached_limit = img.height() > self.max_output_height;
@@ -86,6 +92,7 @@ impl ScrollStitcher {
                 gaps: Vec::new(),
                 used_frames: 1,
                 seam_ys: Vec::new(),
+                seam_frames: Vec::new(),
                 reached_limit,
             });
         }
@@ -107,11 +114,53 @@ impl ScrollStitcher {
             .as_ref()
             .map(|b| bodies.iter().map(|f| mask_foreground(f, b)).collect());
 
+        // When most pairs line up to the pixel, a pair that does not is missing content in between.
+        // Report that as a gap instead of guessing, or repeated rows would vanish unnoticed.
+        let pairs = bodies.len() - 1;
+        let mut steps_down: Vec<u32> = Vec::new();
+        let mut steps_up: Vec<u32> = Vec::new();
+        // Match the real pixels first; only when they disagree, the frames without their wallpaper.
+        let exact_match = |a: &RgbaImage, b: &RgbaImage, without_bg: Option<(&RgbaImage, &RgbaImage)>| {
+            let raw = exact_overlap(a, b, x_start, active_match_w);
+            if raw.is_some_and(|m| m.sure && m.share >= 0.9) {
+                return raw;
+            }
+            let fg = without_bg.and_then(|(a, b)| exact_overlap(a, b, x_start, active_match_w));
+            match (raw, fg) {
+                (Some(r), Some(f)) if (r.sure, r.share) >= (f.sure, f.share) => Some(r),
+                (r, f) => f.or(r),
+            }
+        };
+        for (i, p) in bodies.windows(2).enumerate() {
+            let fg = masked.as_ref().map(|m| (&m[i], &m[i + 1]));
+            let down = exact_match(&p[0], &p[1], fg).filter(|m| m.sure);
+            let up = if down.is_some_and(|m| m.share >= 0.995) {
+                None
+            } else {
+                exact_match(&p[1], &p[0], fg.map(|(a, b)| (b, a))).filter(|m| m.sure)
+            };
+            match (down, up) {
+                (Some(d), u) if u.is_none_or(|u| d.share >= u.share) => {
+                    steps_down.push(p[1].height() - d.overlap)
+                }
+                (_, Some(u)) => steps_up.push(p[0].height() - u.overlap),
+                _ => {}
+            }
+        }
+        steps_down.retain(|&s| s > 0);
+        steps_up.retain(|&s| s > 0);
+        let exact_only = pairs >= 3 && (steps_down.len() + steps_up.len()) * 2 > pairs;
+        let steps = if steps_up.len() > steps_down.len() { &mut steps_up } else { &mut steps_down };
+        steps.sort_unstable();
+        let usual_step = steps.get(steps.len() / 2).copied();
+        let known_direction = (steps_up.len() != steps_down.len()).then_some(steps_up.len() > steps_down.len());
+
         // Detect scroll direction from the first pair with a clear non-zero vertical match.
-        let mut is_upward = false;
+        let mut is_upward = known_direction.unwrap_or(false);
         let dir_src: &[RgbaImage] = masked.as_deref().unwrap_or(&bodies);
         let dir_masked = masked.is_some();
-        for i in 0..bodies.len().saturating_sub(1) {
+        let undecided_pairs = if known_direction.is_some() { 0 } else { pairs };
+        for i in 0..undecided_pairs {
             if is_unscrolled_with_local_animation(
                 &dir_src[i],
                 &dir_src[i + 1],
@@ -151,6 +200,7 @@ impl ScrollStitcher {
         }
         if is_upward {
             kept.reverse();
+            source.reverse();
             bodies.reverse();
             if let Some(ref mut m) = masked {
                 m.reverse();
@@ -186,6 +236,7 @@ impl ScrollStitcher {
         });
         let mut gaps = Vec::new();
         let mut seam_ys = Vec::new();
+        let mut seam_frames = Vec::new();
         let mut used_frames = 1usize;
         let mut last_stitched_idx = 0usize;
         let mut reached_limit = bodies[0].height() > max_body_h;
@@ -196,11 +247,15 @@ impl ScrollStitcher {
             const MAX_BOTTOM_OVERWRITE: u32 = 120;
             for (frame_idx, curr) in bodies.iter().enumerate().skip(1) {
                 let masked_curr = masked.as_ref().map(|m| &m[frame_idx]);
-                let (mut overlap, mut score) =
-                    self.find_vertical_overlap(&canvas, curr, x_start, active_match_w);
+                let exact = exact_match(&canvas, curr, match_canvas.as_ref().zip(masked_curr));
+                let sure = exact.is_some_and(|m| m.sure);
+                let (mut overlap, mut score) = match exact {
+                    Some(m) if m.sure => (Some(m.overlap), m.share),
+                    _ => self.find_vertical_overlap(&canvas, curr, x_start, active_match_w),
+                };
                 let unmasked_is_scroll =
                     overlap.is_some_and(|ov| ov < curr.height().saturating_sub(MIN_ADVANCE));
-                if !unmasked_is_scroll {
+                if !sure && !unmasked_is_scroll {
                     if let (Some(mc), Some(mcurr)) = (&match_canvas, masked_curr) {
                         let (mov, mscore) =
                             self.find_vertical_overlap(mc, mcurr, x_start, active_match_w);
@@ -210,6 +265,26 @@ impl ScrollStitcher {
                         score = score.max(mscore);
                     }
                 }
+                if exact_only && !sure {
+                    // The tolerant matcher alone may not decide here; both have to agree.
+                    overlap = overlap.filter(|ov| exact.is_some_and(|m| m.overlap.abs_diff(*ov) <= 1));
+                }
+
+                if overlap.is_none() {
+                    let unmoved = || {
+                        let fg = masked.as_ref().map(|m| (&m[last_stitched_idx], &m[frame_idx]));
+                        exact_match(&bodies[last_stitched_idx], curr, fg)
+                            .is_some_and(|m| m.sure && m.overlap == curr.height())
+                    };
+                    if exact_only
+                        && (unmoved() || exact_contains(&canvas, curr, x_start, active_match_w))
+                    {
+                        continue;
+                    }
+                    overlap = usual_step
+                        .and_then(|step| curr.height().checked_sub(step))
+                        .filter(|&ov| blank_overlap(&canvas, curr, ov, x_start, active_match_w));
+                }
 
                 match overlap {
                     Some(ov) if ov >= curr.height().saturating_sub(MIN_ADVANCE) => {
@@ -217,7 +292,7 @@ impl ScrollStitcher {
                         continue;
                     }
                     Some(base_ov) if base_ov > 0 => {
-                        let nudge = overlap_nudges.get(&frame_idx).copied().unwrap_or(0);
+                        let nudge = overlap_nudges.get(&source[frame_idx]).copied().unwrap_or(0);
                         let ov = ((base_ov as i64) + (nudge as i64))
                             .clamp(1, curr.height().saturating_sub(1) as i64) as u32;
                         let remaining = max_body_h.saturating_sub(canvas.height());
@@ -238,6 +313,7 @@ impl ScrollStitcher {
                         };
                         let seam_y = canvas.height().saturating_sub(overwrite) + top_trim;
                         seam_ys.push(seam_y);
+                        seam_frames.push(source[frame_idx]);
                         let take_h = tail_h.min(remaining);
                         canvas = replace_and_append_rows(canvas, overwrite, curr, ov - overwrite, ov + take_h);
                         if let (Some(mc), Some(mcurr)) = (match_canvas.take(), masked_curr) {
@@ -258,7 +334,7 @@ impl ScrollStitcher {
                     }
                     _ => {
                         // Skip unscrolled frames that only differ in a local animated sticker/GIF region.
-                        let idle_animated = match (masked.as_deref(), masked_curr) {
+                        let idle_animated = !exact_only && match (masked.as_deref(), masked_curr) {
                             (Some(m), Some(mcurr)) => is_unscrolled_with_local_animation(
                                 &m[last_stitched_idx],
                                 mcurr,
@@ -278,14 +354,14 @@ impl ScrollStitcher {
                             continue;
                         }
                         // Before declaring a gap, check if user scrolled backward into already-captured content.
-                        let contained_masked = match (&match_canvas, masked_curr) {
+                        let contained_masked = !exact_only && match (&match_canvas, masked_curr) {
                             (Some(mc), Some(mcurr)) => {
                                 self.is_contained_in_canvas(mc, mcurr, x_start, active_match_w)
                             }
                             _ => false,
                         };
                         if contained_masked
-                            || self.is_contained_in_canvas(&canvas, curr, x_start, active_match_w)
+                            || !exact_only && self.is_contained_in_canvas(&canvas, curr, x_start, active_match_w)
                         {
                             continue;
                         }
@@ -296,19 +372,23 @@ impl ScrollStitcher {
                         }
                         let seam_y = canvas.height() + top_trim;
                         seam_ys.push(seam_y);
+                        seam_frames.push(source[frame_idx]);
                         gaps.push(SeamGap {
-                            frame_index: frame_idx,
+                            frame_index: source[frame_idx],
                             y_position: seam_y,
                             confidence: score,
                         });
-                        let take_h = curr.height().min(remaining);
-                        canvas = replace_and_append_rows(canvas, 0, curr, 0, take_h);
+                        // Nothing overlaps here, so a manual nudge trims the top of the new frame.
+                        let trim = overlap_nudges.get(&source[frame_idx]).copied().unwrap_or(0);
+                        let trim = trim.clamp(0, curr.height() as i32 - 1) as u32;
+                        let take_h = (curr.height() - trim).min(remaining);
+                        canvas = replace_and_append_rows(canvas, 0, curr, trim, trim + take_h);
                         if let (Some(mc), Some(mcurr)) = (match_canvas.take(), masked_curr) {
-                            match_canvas = Some(replace_and_append_rows(mc, 0, mcurr, 0, take_h));
+                            match_canvas = Some(replace_and_append_rows(mc, 0, mcurr, trim, trim + take_h));
                         }
                         used_frames += 1;
                         last_stitched_idx = frame_idx;
-                        if take_h < curr.height() || canvas.height() >= max_body_h {
+                        if take_h < curr.height() - trim || canvas.height() >= max_body_h {
                             reached_limit = true;
                             break;
                         }
@@ -343,6 +423,7 @@ impl ScrollStitcher {
             gaps,
             used_frames,
             seam_ys,
+            seam_frames,
             reached_limit,
         })
     }
@@ -356,10 +437,11 @@ impl ScrollStitcher {
         }
     }
 
-    fn drop_duplicate_frames(&self, frames: &[RgbaImage]) -> Vec<RgbaImage> {
+    fn drop_duplicate_frames(&self, frames: &[RgbaImage]) -> (Vec<RgbaImage>, Vec<usize>) {
         let match_w = self.match_width(frames[0].width());
         let mut kept = vec![frames[0].clone()];
-        for frame in frames.iter().skip(1) {
+        let mut source = vec![0];
+        for (idx, frame) in frames.iter().enumerate().skip(1) {
             let prev = &kept[kept.len() - 1];
             if prev.height() == frame.height() {
                 let mae = region_rgb_mae(prev, 0, frame, 0, prev.height(), 0, match_w);
@@ -368,8 +450,9 @@ impl ScrollStitcher {
                 }
             }
             kept.push(frame.clone());
+            source.push(idx);
         }
-        kept
+        (kept, source)
     }
 
     fn detect_static_left_sidebar(&self, bodies: &[RgbaImage]) -> u32 {
@@ -456,8 +539,9 @@ impl ScrollStitcher {
             if same_top == max_trim && same_bot == max_trim {
                 continue;
             }
-            top_samples.push(same_top);
-            bot_samples.push(same_bot);
+            let last_row = curr.height() - 1;
+            top_samples.push(without_blank_edge(curr, same_top, match_w, |i| i));
+            bot_samples.push(without_blank_edge(curr, same_bot, match_w, |i| last_row - i));
         }
 
         if top_samples.is_empty() {
@@ -858,6 +942,212 @@ impl ScrollStitcher {
         }
         false
     }
+}
+
+/// Exact-match fingerprint of the bottom `rows` rows: one hash per sliding `TILE_W` x `TILE_H` tile,
+/// plus one for the full width in the last column. Tiles of a single colour are 0.
+struct TileMap {
+    hashes: Vec<u64>,
+    cols: usize,
+    counts: HashMap<(usize, u64), u32>,
+}
+
+impl TileMap {
+    fn new(img: &RgbaImage, rows: u32, x_start: u32, match_w: u32) -> Self {
+        let mix = |h: u64, v: u64| (h ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23);
+        let strips = (match_w as usize).div_ceil(TILE_W);
+        let stride = (img.width() as usize) * 4;
+        let mut lines: Vec<(u64, bool)> = Vec::with_capacity(rows as usize * strips);
+        for y in (img.height() - rows) as usize..img.height() as usize {
+            let from = y * stride + (x_start as usize) * 4;
+            for strip in img.as_raw()[from..from + (match_w as usize) * 4].chunks(TILE_W * 4) {
+                let pixels = strip.as_chunks::<4>().0;
+                let flat = pixels.iter().all(|px| px == &pixels[0]);
+                let hash = pixels.iter().fold(1, |h, px| mix(h, u64::from(u32::from_le_bytes(*px))));
+                lines.push((hash, flat));
+            }
+        }
+        let cols = strips + 1;
+        let tile_rows = (rows as usize + 1).saturating_sub(TILE_H);
+        let mut hashes = Vec::with_capacity(tile_rows * cols);
+        let mut counts = HashMap::new();
+        for y in 0..tile_rows {
+            let mut full = 0u64;
+            for x in 0..strips {
+                let (first, _) = lines[y * strips + x];
+                let mut blank = true;
+                let mut hash = 7u64;
+                for dy in 0..TILE_H {
+                    let (h, flat) = lines[(y + dy) * strips + x];
+                    blank &= flat && h == first;
+                    hash = mix(hash, h);
+                }
+                let hash = if blank { 0 } else { hash | 1 };
+                full = if hash == 0 && full == 0 { 0 } else { mix(full, hash.wrapping_add(x as u64)) | 1 };
+                hashes.push(hash);
+            }
+            hashes.push(full);
+        }
+        for (i, &h) in hashes.iter().enumerate().filter(|(_, h)| **h != 0) {
+            *counts.entry((i % cols, h)).or_default() += 1;
+        }
+        Self { hashes, cols, counts }
+    }
+
+    fn count(&self, i: usize, hash: u64) -> u32 {
+        self.counts.get(&(i % self.cols, hash)).copied().unwrap_or(0)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ExactMatch {
+    overlap: u32,
+    share: f32,
+    /// False when the evidence is weak: only good enough to back up the tolerant matcher.
+    sure: bool,
+}
+
+/// Finds the overlap where pixels line up exactly. Each tile counts by how rare it is, so one
+/// changing ID in a table outweighs hundreds of identical cells. Returns `None` when the evidence
+/// is thin (sub-pixel scrolling, blank frames, look-alike rows only).
+fn exact_overlap(
+    canvas: &RgbaImage,
+    curr: &RgbaImage,
+    x_start: u32,
+    match_w: u32,
+) -> Option<ExactMatch> {
+    let rows = curr.height().min(canvas.height());
+    if rows < MIN_EXACT_OVERLAP || match_w == 0 {
+        return None;
+    }
+    let tail = TileMap::new(canvas, rows, x_start, match_w);
+    let head = TileMap::new(curr, curr.height(), x_start, match_w);
+    let cols = head.cols;
+
+    struct Tile {
+        at: usize,
+        weight: f32,
+        known: bool,
+        unique: bool,
+    }
+    let same_size = canvas.height() >= curr.height();
+    let mut tiles: Vec<Tile> = Vec::new();
+    let (mut still_rows, mut all_rows) = (0.0f32, 0.0f32);
+    for (at, &h) in head.hashes.iter().enumerate().take(tail.hashes.len()) {
+        if h == 0 {
+            continue;
+        }
+        let (in_head, in_tail) = (head.count(at, h), tail.count(at, h));
+        let weight = 1.0 / in_head.max(in_tail) as f32;
+        let still = same_size && tail.hashes[at] == h;
+        if at % cols == cols - 1 {
+            all_rows += weight;
+            if still {
+                still_rows += weight;
+            }
+        }
+        // A tile that did not move between frames belongs to a fixed sidebar or widget.
+        if !still {
+            tiles.push(Tile { at, weight, known: in_tail > 0, unique: in_head == 1 && in_tail == 1 });
+        }
+    }
+    if still_rows >= 4.0 && still_rows >= all_rows * 0.5 {
+        return Some(ExactMatch { overlap: curr.height(), share: still_rows / all_rows, sure: true });
+    }
+
+    #[derive(Clone, Copy)]
+    struct Score {
+        overlap: u32,
+        hit: f32,
+        unique: u32,
+        rank: f32,
+        share: f32,
+    }
+    let mut scores: Vec<Score> = Vec::with_capacity(rows as usize);
+    for overlap in MIN_EXACT_OVERLAP..rows {
+        let shift = (rows - overlap) as usize * cols;
+        let end = (overlap as usize + 1 - TILE_H) * cols;
+        let (mut hit, mut known, mut total, mut unique) = (0.0f32, 0.0f32, 0.0f32, 0u32);
+        for t in tiles.iter().take_while(|t| t.at < end) {
+            total += t.weight;
+            if t.known {
+                known += t.weight;
+                if tail.hashes[shift + t.at] == head.hashes[t.at] {
+                    hit += t.weight;
+                    unique += u32::from(t.unique);
+                }
+            }
+        }
+        if hit > 0.0 {
+            scores.push(Score { overlap, hit, unique, rank: hit / (known + 2.0), share: hit / total });
+        }
+    }
+    // A clean alignment wins outright, even a short one: periodic look-alikes always miss a few.
+    let clean = |s: &&Score| s.rank >= 0.6 && s.share >= 0.9;
+    let best_clean = scores
+        .iter()
+        .filter(clean)
+        .filter(|s| s.unique >= 4)
+        .max_by(|a, b| a.hit.total_cmp(&b.hit));
+    if let Some(best) = best_clean {
+        return Some(ExactMatch { overlap: best.overlap, share: best.share, sure: true });
+    }
+    // Part of the view changed (video, wallpaper, sub-pixel text): accept only a clear winner.
+    let best = scores.iter().max_by_key(|s| s.unique)?;
+    let rivals = || scores.iter().filter(|s| s.overlap.abs_diff(best.overlap) > 8);
+    let runner_up = rivals().map(|s| s.unique).max().unwrap_or(0);
+    let ambiguous = rivals().filter(clean).any(|s| s.hit >= 10.0);
+    let broad = best.share >= 0.25 && best.rank >= 0.4 && runner_up * 2 < best.unique;
+    let narrow = best.share >= 0.05 && best.rank >= 0.85 && runner_up * 8 < best.unique;
+    let sure = best.unique >= 20 && !ambiguous && (broad || narrow);
+    (best.unique >= 4 && best.rank >= 0.6).then_some(ExactMatch { overlap: best.overlap, share: best.share, sure })
+}
+
+/// True when `curr` already sits somewhere inside `canvas`, i.e. the user scrolled back.
+fn exact_contains(canvas: &RgbaImage, curr: &RgbaImage, x_start: u32, match_w: u32) -> bool {
+    if canvas.height() < curr.height() || curr.height() < MIN_EXACT_OVERLAP || match_w == 0 {
+        return false;
+    }
+    let page = TileMap::new(canvas, canvas.height(), x_start, match_w);
+    let head = TileMap::new(curr, curr.height(), x_start, match_w);
+    let tiles: Vec<(usize, u64, f32)> = head
+        .hashes
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| **h != 0)
+        .map(|(i, &h)| (i, h, 1.0 / head.count(i, h) as f32))
+        .collect();
+    let total: f32 = tiles.iter().map(|t| t.2).sum();
+    total >= 10.0
+        && (0..=(canvas.height() - curr.height()) as usize).any(|top| {
+            let mut missed = 0.0f32;
+            tiles.iter().all(|&(i, h, w)| {
+                if page.hashes[top * head.cols + i] != h {
+                    missed += w;
+                }
+                missed <= total * 0.1
+            })
+        })
+}
+
+/// True when the shared rows are blank on both sides, so no content can be lost at this overlap.
+fn blank_overlap(canvas: &RgbaImage, curr: &RgbaImage, overlap: u32, x_start: u32, match_w: u32) -> bool {
+    overlap >= 8
+        && overlap <= canvas.height()
+        && region_rgb_stddev(canvas, canvas.height() - overlap, canvas.height(), x_start, match_w) <= 1.0
+        && region_rgb_stddev(curr, 0, overlap, x_start, match_w) <= 1.0
+}
+
+/// Drops blank page rows from a measured sticky band: `at(i)` maps the i-th row, counted from the
+/// outer edge, to an image row. Blank space under a header scrolls, it only looks static.
+fn without_blank_edge(img: &RgbaImage, mut band: u32, match_w: u32, at: impl Fn(u32) -> u32) -> u32 {
+    while band > 0
+        && region_rgb_stddev(img, at(band - 1), at(band - 1) + 1, 0, match_w) <= 1.0
+        && row_rgb_mae(img, at(band - 1), img, at(band), 0, match_w) <= 1.0
+    {
+        band -= 1;
+    }
+    band
 }
 
 /// Counts leading rows that are identical between two frames, bridging one narrow dimmed band
@@ -2169,5 +2459,109 @@ mod tests {
             "plain page must keep full height, got h={}",
             plain.image.height()
         );
+    }
+
+    /// Draws `value` as four 6x10 bar-coded digits, so neighbouring values share most pixels.
+    fn draw_id(img: &mut RgbaImage, x: u32, y: u32, value: u32) {
+        for (slot, div) in [1000u32, 100, 10, 1].into_iter().enumerate() {
+            let digit = (value / div) % 10;
+            let dx = x + (slot as u32) * 8;
+            for bit in 0..4 {
+                if (digit >> bit) & 1 == 1 {
+                    fill_rect(img, dx, y + bit * 3, dx + 6, y + bit * 3 + 2, [30, 30, 30, 255]);
+                }
+            }
+            fill_rect(img, dx, y + 12, dx + 6, y + 13, [30, 30, 30, 255]);
+        }
+    }
+
+    fn make_uniform_table(rows: u32) -> RgbaImage {
+        let mut page = RgbaImage::from_pixel(720, rows * 34, Rgba([255, 255, 255, 255]));
+        for i in 0..rows {
+            let y = i * 34;
+            if i % 2 == 1 {
+                fill_rect(&mut page, 0, y, 720, y + 33, [247, 247, 247, 255]);
+            }
+            fill_rect(&mut page, 0, y + 33, 720, y + 34, [229, 229, 229, 255]);
+            draw_id(&mut page, 10, y + 10, 1000 + i);
+            for x in [200u32, 400, 560] {
+                fill_rect(&mut page, x, y + 12, x + 44, y + 21, [60, 60, 60, 255]);
+            }
+        }
+        page
+    }
+
+    #[test]
+    fn keeps_every_row_of_a_table_that_only_differs_in_its_ids() {
+        let page = make_uniform_table(90);
+        let frames: Vec<_> = [0u32, 300, 600, 900, 1200, 1500, 1800, 2100, 2400]
+            .iter()
+            .map(|&y| crop_rows(&page, y, y + 640))
+            .collect();
+        let res = ScrollStitcher::default().stitch(&frames).expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert_eq!(res.image.height(), 3040);
+        assert_eq!(res.image.as_raw(), crop_rows(&page, 0, 3040).as_raw());
+    }
+
+    #[test]
+    fn stitches_page_behind_a_playing_corner_video() {
+        let page = make_long_document(720, 2400);
+        let frames: Vec<_> = (0..6u32)
+            .map(|i| {
+                let mut f = crop_rows(&page, i * 300, i * 300 + 640);
+                for y in 0..160 {
+                    for x in 0..280 {
+                        let v = (x * 3 + y * 5 + i * 71) % 256;
+                        f.put_pixel(424 + x, 464 + y, Rgba([v as u8, (255 - v) as u8, (i * 40) as u8, 255]));
+                    }
+                }
+                f
+            })
+            .collect();
+        let res = ScrollStitcher::default().stitch(&frames).expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert_eq!(res.image.height(), 5 * 300 + 640);
+    }
+
+    #[test]
+    fn stitches_a_long_manual_scroll_with_a_small_overlap() {
+        let page = make_uniform_table(60);
+        let frames = vec![
+            crop_rows(&page, 0, 640),
+            crop_rows(&page, 570, 1210),
+            crop_rows(&page, 1140, 1780),
+        ];
+        let res = ScrollStitcher::default().stitch(&frames).expect("stitch");
+        assert!(res.gaps.is_empty(), "gaps={:?}", res.gaps);
+        assert_eq!(res.image.height(), 1780);
+    }
+
+    #[test]
+    fn seams_point_at_the_original_frames_after_skipped_ones() {
+        let page = make_long_document(400, 900);
+        let at = |y: u32| crop_rows(&page, y, y + 300);
+        // Frame 1 repeats frame 0 and frame 3 scrolls back, so neither owns a seam.
+        let frames = vec![at(0), at(0), at(180), at(90), at(360)];
+        let stitcher = ScrollStitcher::default();
+        let base = stitcher.stitch(&frames).expect("stitch");
+        assert_eq!(base.seam_frames, vec![2, 4]);
+        assert_eq!(base.image.height(), 660);
+        let tighter = stitcher
+            .stitch_with_overrides(&frames, &HashMap::from([(4, 4)]))
+            .expect("stitch");
+        assert_eq!(tighter.seam_ys[0], base.seam_ys[0]);
+        assert_eq!(tighter.image.height(), 656);
+    }
+
+    #[test]
+    fn a_gap_can_be_tightened_by_hand() {
+        let page = make_long_document(380, 900);
+        let frames = vec![crop_rows(&page, 0, 260), crop_rows(&page, 460, 720)];
+        let res = ScrollStitcher::default()
+            .stitch_with_overrides(&frames, &HashMap::from([(1, 8)]))
+            .expect("stitch");
+        assert_eq!(res.gaps.len(), 1);
+        assert_eq!(res.image.height(), 512);
     }
 }
