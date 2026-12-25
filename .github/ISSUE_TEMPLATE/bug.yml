@@ -1,0 +1,47 @@
+name: Bug report
+description: Something in ScrollForge is broken or behaves strangely.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. This page is public, so please cover names, messages and passwords in anything you attach. Found a security problem? Use **Report a vulnerability** in the Security tab instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: |
+        1. Open …
+        2. Click …
+        3. See …
+  - type: input
+    id: version
+    attributes:
+      label: ScrollForge version
+      description: Shown in Settings and at the top of the tray menu.
+      placeholder: 0.5.14
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows version and display scale
+      placeholder: Windows 11 24H2, 125%, two monitors
+  - type: textarea
+    id: capture
+    attributes:
+      label: For a capture or stitching problem
+      description: Which app or page you captured, manual or auto-scroll, the scroll speed, and whether the Seams panel showed a gap.
+      placeholder: Long table in Chrome, auto-scroll, Normal speed, no gap shown
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots
+      description: Optional. Cover anything private with a Solid blur before you attach them.

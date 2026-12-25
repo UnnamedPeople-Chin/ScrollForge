@@ -197,6 +197,10 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 | `Ctrl+C` / `Ctrl+Shift+C` / `Ctrl+E` | Copy image / Quick-save & copy PNG path / Export continuous PDF |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / Zoom out / Fit to viewport |
 
+## Contributing
+
+Bug reports, ideas and pull requests are welcome, in English or Indonesian. [CONTRIBUTING.md](CONTRIBUTING.md) explains the branches, commits and checks. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
+
 ## Team & Credits
 
 <table>
