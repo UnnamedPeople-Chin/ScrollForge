@@ -36,29 +36,39 @@ ScrollForge runs quietly in the Windows system tray as a native desktop app buil
 
 ## Visual Previews
 
+<div align="center">
+  <a href="https://www.jizdanyr.my.id/scrollforge">
+    <img src="docs/film-poster.jpg" alt="ScrollForge film: one long captured chat hanging down seven floors of a stairwell" width="100%" />
+  </a>
+  <br />
+  <em><a href="https://www.jizdanyr.my.id/scrollforge">Watch the film (1:45)</a>: one chat captured from top to bottom, then marked up, covered, and saved.</em>
+</div>
+
+<br />
+
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/studio-dark.png" alt="ScrollForge Dark Studio" width="100%" />
+      <img src="docs/capture-picker.png" alt="Capture bar with the Support chat window outlined" width="100%" />
       <br />
-      <em>Dark Studio (Carbon/Lime theme) with mosaic blur, highlight, arrow, and inline text annotations.</em>
+      <em>Capture bar: pick a region, a window, or a full screen, then <code>Scroll</code>, <code>Snap</code>, or <code>OCR</code>.</em>
     </td>
     <td width="50%" align="center">
-      <img src="docs/studio-light.png" alt="ScrollForge Light Studio" width="100%" />
+      <img src="docs/studio-dark.png" alt="Studio in the dark theme with a covered card number, an arrow, a note, and a highlight" width="100%" />
       <br />
-      <em>Light Studio (Daylight Paper theme) with synchronized canvas tools and persisted theme switching.</em>
+      <em>Dark Studio on a stitched 1800 x 9800 px chat: solid cover, arrow, text, and highlighter.</em>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/empty-dark.png" alt="ScrollForge Empty State" width="100%" />
+      <img src="docs/studio-light.png" alt="The same capture in the light Studio theme" width="100%" />
       <br />
-      <em>Tray-first landing state with quick capture (F9), file open, clipboard paste, and drag-and-drop.</em>
+      <em>Light Studio with the same capture. The theme choice is saved.</em>
     </td>
     <td width="50%" align="center">
-      <img src="docs/tall-dark.png" alt="ScrollForge Tall Canvas View" width="100%" />
+      <img src="docs/extract-text.png" alt="Extracted Text window showing three lines read from the capture" width="100%" />
       <br />
-      <em>Tall 6000 px stitched output at 100% scrollable zoom with non-shrinking top and bottom toolbars.</em>
+      <em><code>Extract Text (OCR)</code> reads the selected area offline and copies it to the clipboard.</em>
     </td>
   </tr>
 </table>
