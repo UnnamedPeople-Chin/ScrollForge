@@ -758,11 +758,12 @@ textarea:focus-visible {
 }
 
 .tip {
+  --tip-x: -50%;
   position: absolute;
   top: calc(100% + 6px);
   left: 50%;
   transform-origin: top center;
-  translate: -50% -4px;
+  translate: var(--tip-x) -4px;
   scale: 0.96;
   z-index: 50;
   pointer-events: none;
@@ -787,13 +788,20 @@ textarea:focus-visible {
 .tip-wrap:hover > .tip,
 .tip-wrap:focus-within > .tip {
   opacity: 1;
-  translate: -50% 0;
+  translate: var(--tip-x) 0;
   scale: 1;
   transition:
     opacity 150ms var(--ease-out),
     translate 150ms var(--ease-out),
     scale 150ms var(--ease-out);
   transition-delay: 350ms;
+}
+
+/* The first button sits against the window edge, where a centred tooltip is cut off */
+.dock-cell-left > .tip-wrap:first-child > .tip {
+  --tip-x: 0;
+  left: 0;
+  transform-origin: top left;
 }
 
 .tip-kbd {

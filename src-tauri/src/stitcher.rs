@@ -29,6 +29,10 @@ pub struct StitchResult {
 #[derive(Debug, Clone)]
 pub struct ScrollStitcher {
     pub scrollbar_margin: u32,
+    /// Rows at the top of a frame that may hold a sticky date pill, never copied into a seam.
+    pub top_pill_guard: u32,
+    /// Most rows above a seam that are redrawn to drop a floating bottom button.
+    pub max_bottom_overwrite: u32,
     pub min_confidence: f32,
     pub max_overlap_mae: f32,
     pub duplicate_mae_threshold: f32,
@@ -39,6 +43,8 @@ impl Default for ScrollStitcher {
     fn default() -> Self {
         Self {
             scrollbar_margin: 24,
+            top_pill_guard: 48,
+            max_bottom_overwrite: 120,
             min_confidence: 0.78,
             max_overlap_mae: 12.0,
             duplicate_mae_threshold: 1.2,
@@ -52,6 +58,8 @@ impl ScrollStitcher {
         let s = if scale_factor > 0.0 { scale_factor } else { 1.0 };
         Self {
             scrollbar_margin: (24.0 * s).ceil() as u32,
+            top_pill_guard: (48.0 * s).ceil() as u32,
+            max_bottom_overwrite: (120.0 * s).ceil() as u32,
             ..Self::default()
         }
     }
@@ -243,8 +251,6 @@ impl ScrollStitcher {
 
         if !reached_limit {
             const MIN_ADVANCE: u32 = 4;
-            const TOP_PILL_GUARD: u32 = 48;
-            const MAX_BOTTOM_OVERWRITE: u32 = 120;
             for (frame_idx, curr) in bodies.iter().enumerate().skip(1) {
                 let masked_curr = masked.as_ref().map(|m| &m[frame_idx]);
                 let exact = exact_match(&canvas, curr, match_canvas.as_ref().zip(masked_curr));
@@ -302,11 +308,11 @@ impl ScrollStitcher {
                             break;
                         }
                         // Overwrite bottom overlap rows with curr's clean middle rows to drop floating bottom buttons
-                        // while staying below any top sticky date pill (TOP_PILL_GUARD).
-                        let overwrite = if ov > TOP_PILL_GUARD {
+                        // while staying below any top sticky date pill (top_pill_guard).
+                        let overwrite = if ov > self.top_pill_guard {
                             (ov / 2)
-                                .min(MAX_BOTTOM_OVERWRITE)
-                                .min(ov - TOP_PILL_GUARD)
+                                .min(self.max_bottom_overwrite)
+                                .min(ov - self.top_pill_guard)
                                 .min(canvas.height())
                         } else {
                             0
@@ -2134,6 +2140,53 @@ mod tests {
             magenta_pixels, 0,
             "floating bottom button leaked into stitched image ({magenta_pixels} pixels)"
         );
+    }
+
+    /// Frames of one page as the display shows it at `scale`, with a 60px help button 24px above the
+    /// bottom edge (gone in the last frame) and, if asked, a date pill in the top 44px of every frame.
+    fn frames_with_floating_button(scale: f64, step: u32, date_pill: bool) -> Vec<RgbaImage> {
+        let px = |v: u32| (v as f64 * scale).round() as u32;
+        let page = make_long_document(px(420), px(400 + 4 * step));
+        (0..5u32)
+            .map(|i| {
+                let mut frame = crop_rows(&page, px(i * step), px(i * step) + px(400));
+                if i < 4 {
+                    fill_rect(&mut frame, px(330), px(316), px(390), px(376), [255, 0, 255, 255]);
+                }
+                if date_pill {
+                    fill_rect(&mut frame, px(160), px(14), px(260), px(44), [0, 255, 255, 255]);
+                }
+                frame
+            })
+            .collect()
+    }
+
+    fn count_color(img: &RgbaImage, color: [u8; 4]) -> usize {
+        img.pixels().filter(|p| p.0 == color).count()
+    }
+
+    #[test]
+    fn removes_floating_button_at_every_display_scale() {
+        for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            let frames = frames_with_floating_button(scale, 200, false);
+            let res = ScrollStitcher::with_scale(scale).stitch(&frames).expect("stitch");
+            assert!(res.gaps.is_empty(), "scale {scale}: gaps={:?}", res.gaps);
+            assert_eq!(res.image.height(), (1200.0 * scale) as u32, "scale {scale}");
+            let left = count_color(&res.image, [255, 0, 255, 255]);
+            assert_eq!(left, 0, "scale {scale}: {left} button pixels left in the image");
+        }
+    }
+
+    #[test]
+    fn keeps_date_pill_out_of_seams_at_every_display_scale() {
+        for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            let frames = frames_with_floating_button(scale, 320, true);
+            let res = ScrollStitcher::with_scale(scale).stitch(&frames).expect("stitch");
+            assert!(res.gaps.is_empty(), "scale {scale}: gaps={:?}", res.gaps);
+            let one_pill = count_color(&frames[0], [0, 255, 255, 255]);
+            let kept = count_color(&res.image, [0, 255, 255, 255]);
+            assert_eq!(kept, one_pill, "scale {scale}: the pill was copied into a seam");
+        }
     }
 
     #[test]

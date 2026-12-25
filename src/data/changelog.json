@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.5.15",
+    "date": "2026-12-25",
+    "title": "Cleaner Captures on High-DPI Displays & Undo Label Fix",
+    "summary": "Scroll captures on displays scaled to 150% or more no longer keep pieces of floating buttons where two frames meet, and the Undo label in Studio is readable again.",
+    "changes": [
+      {
+        "kind": "fixed",
+        "text": "Fixed scroll captures at 150% display scaling and up keeping cut-off pieces of a floating button, such as a help bubble or a scroll-to-bottom arrow, where frames were joined."
+      },
+      {
+        "kind": "fixed",
+        "text": "Fixed the Undo label in Studio being cut off at the left edge of the window."
+      }
+    ]
+  },
+  {
     "version": "0.5.14",
     "date": "2026-12-25",
     "title": "Reliable Stitching, Blur Types & New Start Screen",

@@ -26,7 +26,7 @@ body:
     attributes:
       label: ScrollForge version
       description: Shown in Settings and at the top of the tray menu.
-      placeholder: 0.5.14
+      placeholder: 0.5.15
     validations:
       required: true
   - type: input
