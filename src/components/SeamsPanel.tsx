@@ -5,11 +5,12 @@ import type { SeamGap, SessionFramesMeta } from "../types/studio";
 interface SeamsPanelProps {
   open: boolean;
   seamYs: number[];
+  seamFrames: number[];
   gaps: SeamGap[];
   meta: SessionFramesMeta;
   busy?: boolean;
   onJumpToSeam: (y: number) => void;
-  onNudgeSeam: (seamIdx: number, delta: number) => void;
+  onNudgeSeam: (frameIndex: number, delta: number) => void;
   onDropFrame: (frameIndex: number) => void;
   onResetAll: () => void;
   onClose: () => void;
@@ -18,6 +19,7 @@ interface SeamsPanelProps {
 export function SeamsPanel({
   open,
   seamYs,
+  seamFrames,
   gaps,
   meta,
   busy = false,
@@ -84,7 +86,7 @@ export function SeamsPanel({
       <div className="seams-list">
         {seamYs.map((sy, idx) => {
           const isGap = gapSet.has(sy);
-          const frameKey = idx + 1;
+          const frameKey = seamFrames[idx] ?? idx + 1;
           const nudge = meta.overlap_nudges[frameKey] ?? 0;
           return (
             <div key={`${idx}-${sy}`} className={`seam-row ${isGap ? "is-gap" : ""}`}>
@@ -108,7 +110,7 @@ export function SeamsPanel({
                   disabled={!hasSessionFrames || busy}
                   aria-label={`Decrease overlap for seam ${idx + 1}`}
                   title="Shift seam +4 px looser overlap"
-                  onClick={() => onNudgeSeam(idx, -4)}
+                  onClick={() => onNudgeSeam(frameKey, -4)}
                 >
                   -4
                 </button>
@@ -118,7 +120,7 @@ export function SeamsPanel({
                   disabled={!hasSessionFrames || busy}
                   aria-label={`Increase overlap for seam ${idx + 1}`}
                   title="Shift seam +4 px tighter overlap"
-                  onClick={() => onNudgeSeam(idx, 4)}
+                  onClick={() => onNudgeSeam(frameKey, 4)}
                 >
                   +4
                 </button>
@@ -126,7 +128,7 @@ export function SeamsPanel({
                   type="button"
                   className="opt-btn sm dg"
                   disabled={!canDrop || busy}
-                  aria-label={`Drop frame ${frameKey}`}
+                  aria-label={`Drop frame at seam ${idx + 1}`}
                   title="Drop frame at this seam and restitch"
                   onClick={() => onDropFrame(frameKey)}
                 >

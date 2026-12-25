@@ -78,7 +78,7 @@ ScrollForge runs quietly in the Windows system tray as a native desktop app buil
 - **Interactive seam review & manual adjustments:** Reverses upward captures, enforces a `30,000 px` height guard, and opens a **Seams** panel where you can jump to seams, nudge overlaps (`-4 px` / `+4 px`), or drop mismatched frames and restitch.
 
 ### Non-Destructive Canvas Studio & Offline OCR
-- **Annotation tools:** Includes `Select` (move and delete), `Pan`, non-destructive `Crop`, offline `Extract Text (OCR)`, cached mosaic `Blur`, `Highlight`, inline `Text` (`Shift+Enter` for multiline), freehand `Pen`, batch-undo `Eraser`, and `Shapes` (`Rectangle`, `Ellipse`, `Arrow`, `Line`).
+- **Annotation tools:** Includes `Select` (move and delete), `Pan`, non-destructive `Crop`, offline `Extract Text (OCR)`, `Blur` (`Pixelate`, `Smooth`, `Frosted`, or `Solid`, as a rectangle or ellipse, editable after placing), `Highlight`, inline `Text` (`Shift+Enter` for multiline), freehand `Pen`, batch-undo `Eraser`, and `Shapes` (`Rectangle`, `Ellipse`, `Arrow`, `Line`).
 - **Windows Native OCR:** Extracts text offline via `Windows.Media.Ocr` from either the full composite (`Ctrl+Shift+T`) or a dragged selection marquee (`O`), handling tall captures in overlapping vertical tiles and auto-copying recognized text to your clipboard.
 - **History & viewport navigation:** Keeps up to 12 **Recent Captures** with thumbnails across the landing grid and header **Recent** menu, maintains 100 `Undo`/`Redo` steps, pointer capture during active strokes, preset zoom (`Fit`, `100%`, zoom in/out), OS file drag-and-drop, and clipboard paste (`Ctrl+V`).
 - **Settings, custom hotkeys & Smart Auto-Updater:** Configures default export folder, auto-scroll speed, stitch sensitivity, Windows startup launch, rebindable global capture hotkeys, dark/light theme (`Ctrl+,`), Keyboard Shortcuts sheet (`?` / `Ctrl+/`), periodic background update checks with silent download staging (`Auto-download` / `Notify only` / `Manual`), and an automatic **What's New** changelog dialog after updates with full offline release history.
@@ -189,7 +189,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 | `Esc` (x2) or `Right-Click` | Cancel active capture |
 | `Ctrl+,` / `Ctrl+Shift+P` | Open Settings / Pin image to screen |
 | `Ctrl+O` / `Ctrl+V` | Open image file / Paste clipboard image |
-| `V` / `H` / `C` / `O` / `B` | Select / Pan / Crop / Extract Text (OCR) / Mosaic Blur |
+| `V` / `H` / `C` / `O` / `B` | Select / Pan / Crop / Extract Text (OCR) / Blur |
 | `M` / `T` / `P` / `E` / `R` | Highlight / Text / Pen / Eraser / Shapes |
 | `Ctrl+Shift+T` | Extract all text (Windows OCR) |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |

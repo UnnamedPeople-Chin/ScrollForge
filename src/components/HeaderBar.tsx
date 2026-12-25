@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BrandMark, Icon } from "../lib/icons";
 import { useAnimatedMount, useSlidingIndicator } from "../lib/motion";
+import { captureLabel } from "./EmptyState";
 import type { RecentCaptureEntry, ThemeMode, UpdateStatus } from "../types/studio";
 
 interface HeaderBarProps {
@@ -146,7 +147,7 @@ export function HeaderBar({
                         className="recent-menu-thumb"
                       />
                       <span className="recent-menu-text">
-                        <span className="recent-menu-name">{item.filename}</span>
+                        <span className="recent-menu-name">{captureLabel(item.filename)}</span>
                         <span className="mono recent-menu-dim">
                           {item.width}x{item.height}
                         </span>

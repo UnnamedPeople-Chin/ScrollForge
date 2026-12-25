@@ -20,6 +20,7 @@ import {
 } from "../lib/cropHandles";
 import type {
   AnnotationItem,
+  BlurLook,
   CropRect,
   DocumentSnapshot,
   DocumentState,
@@ -35,6 +36,7 @@ interface CanvasStageProps {
   color: string;
   size: number;
   shape: ShapeKind;
+  blur: BlurLook;
   zoom: number;
   showSeams: boolean;
   selectedId: string | null;
@@ -76,6 +78,7 @@ export function CanvasStage({
   color,
   size,
   shape,
+  blur,
   zoom,
   showSeams,
   selectedId,
@@ -235,11 +238,13 @@ export function CanvasStage({
           : rawAnn;
 
       if (ann.type === "blur") {
-        const key = `${ann.id}:${Math.round(ann.x)},${Math.round(ann.y)},${Math.round(ann.w)},${Math.round(ann.h)},${ann.blockSize}`;
+        const key = `${ann.id}:${Math.round(ann.x)},${Math.round(ann.y)},${Math.round(ann.w)},${Math.round(ann.h)},${ann.blockSize},${ann.style},${ann.round},${ann.color}`;
         let tile = cache.get(key);
         if (!tile) {
           const built = buildBlurTile(baseImage, ann, doc.width, doc.height);
           if (built) {
+            // Moving or restyling a blur makes a new tile each time; keep only the latest.
+            for (const old of cache.keys()) if (old.startsWith(`${ann.id}:`)) cache.delete(old);
             tile = built.canvas;
             cache.set(key, tile);
           }
@@ -248,7 +253,7 @@ export function CanvasStage({
           const bx = Math.max(0, Math.round(Math.min(ann.x, ann.x + ann.w)));
           const by = Math.max(0, Math.round(Math.min(ann.y, ann.y + ann.h)));
           ctx.save();
-          ctx.imageSmoothingEnabled = false;
+          ctx.imageSmoothingEnabled = ann.style !== "Pixelate";
           ctx.drawImage(tile, bx, by, tile.width, tile.height);
           ctx.restore();
         }
@@ -264,8 +269,16 @@ export function CanvasStage({
         ctx.lineWidth = 2 / zoom;
         ctx.setLineDash([6 / zoom, 4 / zoom]);
         ctx.fillStyle = "rgba(201, 243, 29, 0.14)";
-        ctx.fillRect(draftAnn.x, draftAnn.y, draftAnn.w, draftAnn.h);
-        ctx.strokeRect(draftAnn.x, draftAnn.y, draftAnn.w, draftAnn.h);
+        ctx.beginPath();
+        if (draftAnn.round) {
+          const rx = draftAnn.w / 2;
+          const ry = draftAnn.h / 2;
+          ctx.ellipse(draftAnn.x + rx, draftAnn.y + ry, rx, ry, 0, 0, Math.PI * 2);
+        } else {
+          ctx.rect(draftAnn.x, draftAnn.y, draftAnn.w, draftAnn.h);
+        }
+        ctx.fill();
+        ctx.stroke();
         ctx.restore();
       } else {
         drawAnnotationOnContext(ctx, draftAnn, baseImage);
@@ -340,7 +353,7 @@ export function CanvasStage({
         ctx.lineTo(displayW, screenY);
         ctx.stroke();
 
-        const label = isGap ? `Gap ${idx + 1} · low overlap` : `Seam ${idx + 1} · matched`;
+        const label = isGap ? `Gap ${idx + 1} · content may be missing` : `Seam ${idx + 1} · matched`;
         ctx.font = '500 11px "JetBrains Mono", Consolas, monospace';
         const tw = ctx.measureText(label).width + 14;
         const th = 20;
@@ -722,6 +735,9 @@ export function CanvasStage({
       setDraftAnn({
         id: newAnnotationId(),
         type: "blur",
+        style: blur.style,
+        round: blur.round,
+        color: blur.color,
         x: pt.x,
         y: pt.y,
         w: 1,

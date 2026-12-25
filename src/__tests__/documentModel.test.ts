@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addAnnotation,
   applyCrop,
+  carryEdits,
   createDocument,
   findHitAnnotation,
   getOutputSize,
@@ -13,6 +14,7 @@ import {
   takeSnapshot,
   translateAnnotation,
   undoDocument,
+  updateBlur,
   zoomStep,
 } from "../lib/documentModel";
 
@@ -100,6 +102,9 @@ describe("documentModel", () => {
     doc = addAnnotation(doc, {
       id: "b1",
       type: "blur",
+      style: "Pixelate",
+      round: false,
+      color: "#0B0B0B",
       x: 180,
       y: 180,
       w: 90,
@@ -117,6 +122,31 @@ describe("documentModel", () => {
 
     doc = undoDocument(doc);
     expect(findHitAnnotation(doc, 65, 80)?.id).toBe("t1");
+  });
+
+  it("restyles a placed blur, and undo brings the old one back", () => {
+    let doc = createDocument({ width: 400, height: 400, filename: "b.png" });
+    doc = addAnnotation(doc, {
+      id: "b1", type: "blur", style: "Pixelate", round: false, color: "#0B0B0B",
+      x: 10, y: 10, w: 90, h: 40, blockSize: 14,
+    });
+    doc = updateBlur(doc, "b1", { style: "Solid", blockSize: 30 });
+    expect(doc.annotations[0]).toMatchObject({ style: "Solid", blockSize: 30, x: 10, w: 90 });
+    expect(undoDocument(doc).annotations[0]).toMatchObject({ style: "Pixelate", blockSize: 14 });
+    expect(updateBlur(doc, "missing", { style: "Smooth" })).toBe(doc);
+  });
+
+  it("keeps drawings, crop and undo when a seam edit makes the image shorter", () => {
+    let prev = createDocument({ width: 400, height: 1000, filename: "a.png" });
+    prev = addAnnotation(prev, {
+      id: "t1", type: "text", x: 50, y: 70, text: "Note", color: "#C9F31D", fontSize: 16,
+    });
+    prev = applyCrop(prev, { x: 0, y: 100, w: 400, h: 900 });
+    const next = carryEdits(createDocument({ width: 400, height: 960, filename: "a.png" }), prev);
+    expect(next.height).toBe(960);
+    expect(next.annotations.map((a) => a.id)).toEqual(["t1"]);
+    expect(next.cropRect).toEqual({ x: 0, y: 100, w: 400, h: 860 });
+    expect(undoDocument(undoDocument(next)).annotations).toEqual([]);
   });
 
   it("caps undo history at 100 snapshots", () => {

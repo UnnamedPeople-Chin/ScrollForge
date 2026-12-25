@@ -129,7 +129,16 @@ export interface TextAnnotation {
   fontSize: number;
 }
 
-export interface BlurAnnotation {
+export type BlurStyle = "Pixelate" | "Smooth" | "Frosted" | "Solid";
+
+export interface BlurLook {
+  style: BlurStyle;
+  round: boolean;
+  /** Cover colour, used by the Solid style only. */
+  color: string;
+}
+
+export interface BlurAnnotation extends BlurLook {
   id: string;
   type: "blur";
   x: number;
@@ -156,6 +165,8 @@ export interface DocumentState {
   filename: string;
   usedFrames: number;
   seamYs: number[];
+  /** Captured frame index that starts at each seam, in the same order as `seamYs`. */
+  seamFrames: number[];
   gaps: SeamGap[];
   annotations: AnnotationItem[];
   cropRect: CropRect | null;
@@ -236,6 +247,7 @@ export interface CaptureCompletedPayload {
   height: number;
   used_frames: number;
   seam_ys: number[];
+  seam_frames: number[];
   gaps: SeamGap[];
   filename: string;
   reached_limit?: boolean;

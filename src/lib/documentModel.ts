@@ -1,6 +1,7 @@
 import type {
   AnnotationItem,
   BlurAnnotation,
+  BlurLook,
   CropRect,
   DocumentSnapshot,
   DocumentState,
@@ -49,6 +50,7 @@ export function createDocument(params: {
   filename: string;
   usedFrames?: number;
   seamYs?: number[];
+  seamFrames?: number[];
   gaps?: SeamGap[];
 }): DocumentState {
   return {
@@ -57,11 +59,30 @@ export function createDocument(params: {
     filename: params.filename,
     usedFrames: params.usedFrames ?? 1,
     seamYs: params.seamYs ?? [],
+    seamFrames: params.seamFrames ?? [],
     gaps: params.gaps ?? [],
     annotations: [],
     cropRect: null,
     undoStack: [],
     redoStack: [],
+  };
+}
+
+/** Moves the edits of `prev` onto a re-stitched, possibly shorter, version of the same capture. */
+export function carryEdits(next: DocumentState, prev: DocumentState): DocumentState {
+  const fit = <T extends DocumentSnapshot>(snap: T): T => {
+    const crop = snap.cropRect;
+    if (!crop || crop.y + crop.h <= next.height) return snap;
+    const h = next.height - crop.y;
+    return { ...snap, cropRect: h > 0 ? { ...crop, h } : null };
+  };
+  const { annotations, cropRect } = fit(prev);
+  return {
+    ...next,
+    annotations,
+    cropRect,
+    undoStack: prev.undoStack.map(fit),
+    redoStack: prev.redoStack.map(fit),
   };
 }
 
@@ -124,6 +145,21 @@ export function removeAnnotationsBatch(
   return {
     ...withSnap,
     annotations: withSnap.annotations.filter((a) => !idSet.has(a.id)),
+  };
+}
+
+export function updateBlur(
+  doc: DocumentState,
+  annId: string,
+  patch: Partial<BlurLook & { blockSize: number }>,
+): DocumentState {
+  if (!doc.annotations.some((a) => a.id === annId && a.type === "blur")) return doc;
+  const base = pushSnapshot(doc);
+  return {
+    ...base,
+    annotations: base.annotations.map((a) =>
+      a.id === annId && a.type === "blur" ? { ...a, ...patch } : a,
+    ),
   };
 }
 
@@ -330,6 +366,24 @@ export function drawAnnotationOnContext(
   drawText(ctx, ann);
 }
 
+/** Seeded, so the exported grain is the same one shown on screen. */
+function buildGrain(): HTMLCanvasElement {
+  const side = 128;
+  const grain = document.createElement("canvas");
+  grain.width = side;
+  grain.height = side;
+  const gctx = grain.getContext("2d");
+  if (!gctx) return grain;
+  let seed = 7;
+  for (let i = 0; i < side * side; i++) {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    const v = seed / 2147483648;
+    gctx.fillStyle = v < 0.5 ? `rgba(0, 0, 0, ${v * 0.14})` : `rgba(255, 255, 255, ${(v - 0.5) * 0.4})`;
+    gctx.fillRect(i % side, Math.floor(i / side), 1, 1);
+  }
+  return grain;
+}
+
 export function buildBlurTile(
   sourceImage: HTMLImageElement | HTMLCanvasElement,
   ann: BlurAnnotation,
@@ -342,6 +396,22 @@ export function buildBlurTile(
   const h = Math.min(docHeight - y, Math.round(Math.abs(ann.h)));
   if (w < 2 || h < 2) return null;
 
+  const tile = document.createElement("canvas");
+  tile.width = w;
+  tile.height = h;
+  const tctx = tile.getContext("2d");
+  if (!tctx) return null;
+  if (ann.round) {
+    tctx.beginPath();
+    tctx.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+    tctx.clip();
+  }
+  if (ann.style === "Solid") {
+    tctx.fillStyle = ann.color;
+    tctx.fillRect(0, 0, w, h);
+    return { canvas: tile, x, y, w, h };
+  }
+
   const block = Math.max(12, ann.blockSize);
   const smallW = Math.max(1, Math.floor(w / block));
   const smallH = Math.max(1, Math.floor(h / block));
@@ -352,15 +422,27 @@ export function buildBlurTile(
   const sctx = small.getContext("2d");
   if (!sctx) return null;
   sctx.imageSmoothingEnabled = true;
+  // The default quality picks single pixels, which tints blurred text and skips whole lines.
+  sctx.imageSmoothingQuality = "high";
   sctx.drawImage(sourceImage, x, y, w, h, 0, 0, smallW, smallH);
 
-  const tile = document.createElement("canvas");
-  tile.width = w;
-  tile.height = h;
-  const tctx = tile.getContext("2d");
-  if (!tctx) return null;
-  tctx.imageSmoothingEnabled = false;
+  // Every style starts from the reduced copy, so none keeps more detail than Pixelate.
+  tctx.imageSmoothingEnabled = ann.style !== "Pixelate";
   tctx.drawImage(small, 0, 0, smallW, smallH, 0, 0, w, h);
+  if (ann.style !== "Pixelate") {
+    tctx.filter = `blur(${block / 2}px)`;
+    tctx.drawImage(small, 0, 0, smallW, smallH, 0, 0, w, h);
+    tctx.filter = "none";
+  }
+  if (ann.style === "Frosted") {
+    tctx.fillStyle = "rgba(255, 255, 255, 0.2)";
+    tctx.fillRect(0, 0, w, h);
+    const grain = tctx.createPattern(buildGrain(), "repeat");
+    if (grain) {
+      tctx.fillStyle = grain;
+      tctx.fillRect(0, 0, w, h);
+    }
+  }
   return { canvas: tile, x, y, w, h };
 }
 
@@ -375,7 +457,7 @@ function drawBlur(
   const built = buildBlurTile(sourceImage, ann, srcW, srcH);
   if (!built) return;
   ctx.save();
-  ctx.imageSmoothingEnabled = false;
+  ctx.imageSmoothingEnabled = ann.style !== "Pixelate";
   ctx.drawImage(built.canvas, built.x, built.y, built.w, built.h);
   ctx.restore();
 }

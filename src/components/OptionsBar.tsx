@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { Icon, type IconName } from "../lib/icons";
 import { useSlidingIndicator } from "../lib/motion";
-import type { ShapeKind, ToolId } from "../types/studio";
+import type { BlurLook, BlurStyle, ShapeKind, ToolId } from "../types/studio";
 
 export const INK_SWATCHES: Array<{ hex: string; name: string }> = [
   { hex: "#FF6B5B", name: "Coral" },
@@ -27,14 +27,17 @@ const TOOL_LABELS: Record<ToolId, string> = {
   shapes: "Shapes",
 };
 
+const BLUR_STYLES: BlurStyle[] = ["Pixelate", "Smooth", "Frosted", "Solid"];
 const SHAPES: ShapeKind[] = ["Rectangle", "Ellipse", "Arrow", "Line"];
 
 interface OptionsBarProps {
-  hasDoc: boolean;
   tool: ToolId;
   color: string;
   size: number;
   shape: ShapeKind;
+  blur: BlurLook;
+  /** A blur is selected, so its own settings are shown and edited. */
+  blurSelected?: boolean;
   hasSelection: boolean;
   hasPendingCrop: boolean;
   canResetCrop?: boolean;
@@ -42,6 +45,7 @@ interface OptionsBarProps {
   onColorChange: (color: string) => void;
   onSizeChange: (size: number) => void;
   onShapeChange: (shape: ShapeKind) => void;
+  onBlurChange: (patch: Partial<BlurLook>) => void;
   onDeleteSelected: () => void;
   onResetCrop?: () => void;
   onCancelCrop: () => void;
@@ -50,11 +54,12 @@ interface OptionsBarProps {
 }
 
 export function OptionsBar({
-  hasDoc,
   tool,
   color,
   size,
   shape,
+  blur,
+  blurSelected = false,
   hasSelection,
   hasPendingCrop,
   canResetCrop = false,
@@ -62,6 +67,7 @@ export function OptionsBar({
   onColorChange,
   onSizeChange,
   onShapeChange,
+  onBlurChange,
   onDeleteSelected,
   onResetCrop,
   onCancelCrop,
@@ -72,15 +78,17 @@ export function OptionsBar({
   const shapePill = useSlidingIndicator(
     shapeSegRef,
     tool === "shapes" ? shape : null,
-    hasDoc && tool === "shapes",
+    tool === "shapes",
   );
 
-  const showSwatches = ["highlight", "text", "pen", "shapes"].includes(tool);
-  const showStepper = ["highlight", "text", "pen", "shapes", "blur"].includes(tool);
-  const sizeLabel = tool === "text" ? "Font" : tool === "blur" ? "Block" : "Stroke";
-  const minSize = tool === "blur" || tool === "text" ? 12 : tool === "highlight" ? 6 : 1;
-  const maxSize = tool === "text" || tool === "highlight" ? 64 : 36;
-  const stepSize = tool === "blur" || tool === "text" || tool === "highlight" ? 2 : 1;
+  const showBlur = tool === "blur" || blurSelected;
+  const isSolid = showBlur && blur.style === "Solid";
+  const showSwatches = isSolid || ["highlight", "text", "pen", "shapes"].includes(tool);
+  const showStepper = (showBlur && !isSolid) || ["highlight", "text", "pen", "shapes"].includes(tool);
+  const sizeLabel = tool === "text" ? "Font" : showBlur ? "Strength" : "Stroke";
+  const minSize = showBlur || tool === "text" ? 12 : tool === "highlight" ? 6 : 1;
+  const maxSize = showBlur || tool === "text" || tool === "highlight" ? 64 : 36;
+  const stepSize = showBlur || tool === "text" || tool === "highlight" ? 2 : 1;
 
   return (
     <div className="opts-bar">
@@ -90,10 +98,46 @@ export function OptionsBar({
       </span>
       <i className="divider-v" aria-hidden="true" />
 
-      {!hasDoc ? (
-        <span className="hint">Load or capture an image to start editing</span>
-      ) : (
         <div key={tool} className="opts-content">
+          {showBlur && (
+            <>
+              <div className="shape-seg is-text" role="radiogroup" aria-label="Blur type">
+                {BLUR_STYLES.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    role="radio"
+                    aria-checked={blur.style === s}
+                    className={blur.style === s ? "on" : ""}
+                    onClick={() => onBlurChange({ style: s })}
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+              <div className="shape-seg" role="radiogroup" aria-label="Blur area">
+                {(["Rectangle", "Ellipse"] as const).map((s) => {
+                  const on = blur.round === (s === "Ellipse");
+                  return (
+                    <button
+                      key={s}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      aria-label={s}
+                      title={s}
+                      className={on ? "on" : ""}
+                      onClick={() => onBlurChange({ round: s === "Ellipse" })}
+                    >
+                      <Icon name={s} size={14} />
+                    </button>
+                  );
+                })}
+              </div>
+              <i className="divider-v" aria-hidden="true" />
+            </>
+          )}
+
           {showSwatches && (
             <>
               <div className="flex items-center gap-1" role="radiogroup" aria-label="Ink color">
@@ -187,7 +231,11 @@ export function OptionsBar({
           )}
           {tool === "pan" && <span className="hint">Drag the canvas or hold Space to pan</span>}
           {tool === "blur" && (
-            <span className="hint">Drag over sensitive text or regions to pixelate</span>
+            <span className="hint">
+              {isSolid
+                ? "Drag over sensitive text to cover it completely"
+                : "Drag over sensitive text. For passwords, use Solid"}
+            </span>
           )}
           {tool === "crop" && (
             <span className="hint">
@@ -258,7 +306,6 @@ export function OptionsBar({
             </button>
           )}
         </div>
-      )}
     </div>
   );
 }

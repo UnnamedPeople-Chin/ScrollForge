@@ -1,5 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { captureLabel } from "../components/EmptyState";
+import { BrandMark } from "../lib/icons";
 import App from "../App";
 import { CaptureCountdownView, CaptureHudView, RegionSelectorView } from "../components/OverlayViews";
 import { QuickToastView } from "../components/QuickToastView";
@@ -15,7 +17,7 @@ describe("ScrollForge Studio App", () => {
   it("renders empty state with disabled editor/export buttons and toggles theme", () => {
     render(<App />);
 
-    expect(screen.getByText("No capture yet")).toBeInTheDocument();
+    expect(screen.getByText("Capture the whole page, not just the screen")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Select/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /Save All/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /Pin to screen/i })).toBeDisabled();
@@ -152,6 +154,11 @@ describe("ScrollForge Studio App", () => {
       // Switch tools and open Shapes dropdown
       fireEvent.click(screen.getByRole("button", { name: /Blur/i }));
       expect(screen.getByText(/Drag over sensitive text/i)).toBeInTheDocument();
+      expect(screen.getByRole("radio", { name: "Pixelate" })).toBeChecked();
+      expect(screen.queryByRole("radio", { name: "Carbon" })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("radio", { name: "Solid" }));
+      expect(screen.getByRole("radio", { name: "Carbon" })).toBeChecked();
+      expect(screen.queryByRole("button", { name: "Increase Strength" })).not.toBeInTheDocument();
 
       fireEvent.click(screen.getByRole("button", { name: /Shapes/i }));
       const arrowMenuItem = screen.getByRole("menuitemradio", { name: "Arrow" });
@@ -382,18 +389,29 @@ describe("ScrollForge Studio App", () => {
     expect(document.querySelector('.tray-logo svg[data-brand-mark="scrollforge"]')).toBeInTheDocument();
   });
 
-  it("renders synchronized BrandMark in Header and EmptyState with unique SVG gradient IDs", () => {
-    render(<App />);
-    const headerMark = document.querySelector('.studio-logo svg[data-brand-mark="scrollforge"]');
-    const emptyMark = document.querySelector('.empty-icon svg[data-brand-mark="scrollforge"]');
-    expect(headerMark).toBeInTheDocument();
-    expect(emptyMark).toBeInTheDocument();
+  it("renders the BrandMark in the header, and two marks never share SVG gradient IDs", () => {
+    render(
+      <>
+        <App />
+        <BrandMark size={52} />
+      </>,
+    );
+    expect(document.querySelector('.studio-logo svg[data-brand-mark="scrollforge"]')).toBeInTheDocument();
+    expect(document.querySelectorAll('svg[data-brand-mark="scrollforge"]')).toHaveLength(2);
 
     const gradientIds = Array.from(document.querySelectorAll("defs linearGradient, defs radialGradient")).map(
       (el) => el.id,
     );
     expect(gradientIds.length).toBeGreaterThanOrEqual(10);
     expect(new Set(gradientIds).size).toBe(gradientIds.length);
+  });
+
+  it("names auto-saved captures by time so the history can be told apart", () => {
+    expect(captureLabel("ScrollForge_capture_2026-12-24_10-22-59.png")).toMatch(/24.*10.22/);
+    expect(captureLabel("ScrollForge_capture_2026-12-24_10-22-59.png")).not.toBe(
+      captureLabel("ScrollForge_capture_2026-12-23_11-22-59.png"),
+    );
+    expect(captureLabel("invoice.png")).toBe("invoice.png");
   });
 
   it("opens Changelog history from Settings and closes with Escape", async () => {

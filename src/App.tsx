@@ -31,6 +31,7 @@ import {
   addAnnotation,
   applyCrop,
   clampZoom,
+  carryEdits,
   createDocument,
   exportCompositePngBase64,
   exportRegionPngBase64,
@@ -43,6 +44,7 @@ import {
   removeAnnotations,
   removeAnnotationsBatch,
   translateAnnotation,
+  updateBlur,
   undoDocument,
   zoomStep,
 } from "./lib/documentModel";
@@ -85,6 +87,7 @@ import {
 import type {
   AiSlicesCopyMode,
   AnnotationItem,
+  BlurLook,
   AppSettings,
   CaptureActionMode,
   CaptureCompletedPayload,
@@ -158,6 +161,8 @@ const EMPTY_OCR_MODAL: OcrModalState = {
   autoCopied: false,
 };
 
+const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
 const EMPTY_SESSION_META: SessionFramesMeta = {
   total_frames: 0,
   dropped_indices: [],
@@ -195,6 +200,7 @@ function StudioApp() {
   const [baseImage, setBaseImage] = useState<HTMLImageElement | null>(null);
   const [tool, setTool] = useState<ToolId>("select");
   const [shape, setShape] = useState<ShapeKind>("Rectangle");
+  const [blur, setBlur] = useState<BlurLook>({ style: "Pixelate", round: false, color: "#0B0B0B" });
   const [color, setColor] = useState<string>(INK_COLORS[0]);
   const [toolSizes, setToolSizes] = useState<Record<ToolId, number>>(DEFAULT_TOOL_SIZES);
   const [zoom, setZoom] = useState<number>(1.0);
@@ -628,6 +634,7 @@ function StudioApp() {
       filename: string;
       usedFrames?: number;
       seamYs?: number[];
+      seamFrames?: number[];
       gaps?: CaptureCompletedPayload["gaps"];
       reachedLimit?: boolean;
       preserveViewport?: boolean;
@@ -650,7 +657,9 @@ function StudioApp() {
         setSessionMeta(EMPTY_SESSION_META);
       }
 
-      const nextDoc = createDocument(params);
+      const created = createDocument(params);
+      const nextDoc =
+        params.keepSeamsOpen && docRef.current ? carryEdits(created, docRef.current) : created;
       const img = new Image();
       img.onload = () => {
         const prevDoc = docRef.current;
@@ -740,6 +749,7 @@ function StudioApp() {
         filename: payload.filename,
         usedFrames: payload.used_frames,
         seamYs: payload.seam_ys,
+        seamFrames: payload.seam_frames,
         gaps: payload.gaps,
         reachedLimit: payload.reached_limit,
       });
@@ -1396,6 +1406,7 @@ function StudioApp() {
           filename: res.filename,
           usedFrames: res.used_frames,
           seamYs: res.seam_ys,
+          seamFrames: res.seam_frames,
           gaps: res.gaps,
           reachedLimit: res.reached_limit,
           preserveViewport: true,
@@ -1419,8 +1430,7 @@ function StudioApp() {
   );
 
   const handleNudgeSeam = useCallback(
-    (seamIdx: number, delta: number) => {
-      const frameKey = seamIdx + 1;
+    (frameKey: number, delta: number) => {
       const nextVal = (sessionMeta.overlap_nudges[frameKey] ?? 0) + delta;
       const nextNudges: Record<number, number> = {
         ...sessionMeta.overlap_nudges,
@@ -1436,13 +1446,8 @@ function StudioApp() {
 
   const handleDropFrameAtSeam = useCallback(
     (frameIdx: number) => {
-      const activeOrigIndices = Array.from(
-        { length: sessionMeta.total_frames },
-        (_, i) => i,
-      ).filter((i) => !sessionMeta.dropped_indices.includes(i));
-      const origIdx = activeOrigIndices[frameIdx] ?? frameIdx;
-      if (sessionMeta.dropped_indices.includes(origIdx)) return;
-      const nextDropped = [...sessionMeta.dropped_indices, origIdx];
+      if (sessionMeta.dropped_indices.includes(frameIdx)) return;
+      const nextDropped = [...sessionMeta.dropped_indices, frameIdx];
       void applyRestitch(nextDropped, sessionMeta.overlap_nudges);
     },
     [applyRestitch, sessionMeta],
@@ -1544,6 +1549,30 @@ function StudioApp() {
     setHasUnsavedEdits(true);
     setSelectedId(null);
   }, [selectedId]);
+
+  const selectedBlur =
+    tool === "select" ? doc?.annotations.find((a) => a.id === selectedId && a.type === "blur") : undefined;
+  const pickedBlur = selectedBlur?.type === "blur" ? selectedBlur : null;
+  const blurLook = pickedBlur ?? blur;
+  const editingBlur = tool === "blur" || pickedBlur !== null;
+
+  const handleBlurChange = (patch: Partial<BlurLook>) => {
+    if (!pickedBlur) {
+      setBlur((prev) => ({ ...prev, ...patch }));
+      return;
+    }
+    setDoc((prev) => (prev ? updateBlur(prev, pickedBlur.id, patch) : prev));
+    setHasUnsavedEdits(true);
+  };
+
+  const handleSizeChange = (next: number) => {
+    if (!pickedBlur) {
+      setSize(next);
+      return;
+    }
+    setDoc((prev) => (prev ? updateBlur(prev, pickedBlur.id, { blockSize: next }) : prev));
+    setHasUnsavedEdits(true);
+  };
 
   const selectToolSafe = useCallback((nextTool: ToolId) => {
     setTool(nextTool);
@@ -1733,7 +1762,7 @@ function StudioApp() {
   const outSize = doc ? getOutputSize(doc) : null;
   const telemetryText =
     doc && outSize
-      ? `${outSize.width} x ${outSize.height} px · ${doc.usedFrames} frame(s) · ${doc.gaps.length} gap(s)`
+      ? `${outSize.width} x ${outSize.height} px · ${plural(doc.usedFrames, "frame")} · ${plural(doc.gaps.length, "gap")}`
       : "No image";
 
   return (
@@ -1817,32 +1846,36 @@ function StudioApp() {
         onExportPdf={(m) => void handleExportPdf(m)}
       />
 
-      <OptionsBar
-        hasDoc={Boolean(doc)}
-        tool={tool}
-        color={color}
-        size={size}
-        shape={shape}
-        hasSelection={Boolean(selectedId)}
-        hasPendingCrop={hasTrimmedCrop}
-        canResetCrop={hasTrimmedCrop}
-        ocrBusy={ocrModal.loading}
-        onColorChange={setColor}
-        onSizeChange={setSize}
-        onShapeChange={setShape}
-        onDeleteSelected={handleDeleteSelected}
-        onResetCrop={() => {
-          if (doc) setPendingCrop(getActiveRect(doc));
-        }}
-        onCancelCrop={() => {
-          setPendingCrop(null);
-          setTool("select");
-        }}
-        onApplyCrop={() => {
-          if (pendingCrop && hasTrimmedCrop) handleApplyCrop(pendingCrop);
-        }}
-        onExtractFullText={() => void runOcrExtraction()}
-      />
+      {doc && (
+        <OptionsBar
+          tool={tool}
+          color={editingBlur ? blurLook.color : color}
+          size={pickedBlur ? pickedBlur.blockSize : size}
+          shape={shape}
+          blur={blurLook}
+          blurSelected={pickedBlur !== null}
+          hasSelection={Boolean(selectedId)}
+          hasPendingCrop={hasTrimmedCrop}
+          canResetCrop={hasTrimmedCrop}
+          ocrBusy={ocrModal.loading}
+          onColorChange={(next) => (editingBlur ? handleBlurChange({ color: next }) : setColor(next))}
+          onSizeChange={handleSizeChange}
+          onShapeChange={setShape}
+          onBlurChange={handleBlurChange}
+          onDeleteSelected={handleDeleteSelected}
+          onResetCrop={() => {
+            if (doc) setPendingCrop(getActiveRect(doc));
+          }}
+          onCancelCrop={() => {
+            setPendingCrop(null);
+            setTool("select");
+          }}
+          onApplyCrop={() => {
+            if (pendingCrop && hasTrimmedCrop) handleApplyCrop(pendingCrop);
+          }}
+          onExtractFullText={() => void runOcrExtraction()}
+        />
+      )}
 
       {gapBannerMount.mounted && (
         <div className="gap-banner-wrap" data-state={gapBannerMount.state}>
@@ -1855,7 +1888,8 @@ function StudioApp() {
                   <path d="M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
                 </svg>
                 <span className="truncate">
-                  Detected {gapCount > 0 ? gapCount : lastGapCount} scroll gap(s) with low frame overlap.
+                  {plural(gapCount > 0 ? gapCount : lastGapCount, "gap")} found: frames don't overlap there, so
+                  content may be missing. Scroll slower to avoid it.
                 </span>
               </div>
               <div className="flex flex-none items-center gap-2">
@@ -1889,6 +1923,7 @@ function StudioApp() {
             color={color}
             size={size}
             shape={shape}
+            blur={blur}
             zoom={zoom}
             showSeams={showSeams}
             selectedId={selectedId}
@@ -1924,6 +1959,7 @@ function StudioApp() {
           <SeamsPanel
             open={showSeams && doc.seamYs.length > 0}
             seamYs={doc.seamYs}
+            seamFrames={doc.seamFrames}
             gaps={doc.gaps}
             meta={sessionMeta}
             busy={restitching}

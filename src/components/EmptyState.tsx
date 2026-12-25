@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { BrandMark, Icon } from "../lib/icons";
+import { Icon } from "../lib/icons";
 import type { RecentCaptureEntry } from "../types/studio";
 
 interface EmptyStateProps {
@@ -16,6 +16,49 @@ interface EmptyStateProps {
 }
 
 const DATE_FMT = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+const STAMP_FMT = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+/** Auto-named captures share a long prefix, so a list shows when they were taken instead. */
+export function captureLabel(filename: string): string {
+  const m = /^ScrollForge_(capture|snap|ocr)_(\d+)-(\d+)-(\d+)_(\d+)-(\d+)-\d+\.png$/.exec(filename);
+  if (!m) return filename;
+  const [year, month, day, hour, minute] = m.slice(2).map(Number);
+  return STAMP_FMT.format(new Date(year, month - 1, day, hour, minute));
+}
+
+/** Three scrolled frames overlapping at their seams: what a capture does. */
+function StitchFigure() {
+  const lines = [150, 118, 136, 96, 142, 124, 88, 146, 110, 132, 100, 140, 122, 92, 138];
+  const frames = [0, 88, 176];
+  return (
+    <svg className="empty-figure" viewBox="0 0 320 300" aria-hidden="true">
+      <rect className="fig-page" x="76" y="6" width="190" height="288" rx="8" />
+      {lines.map((w, i) => (
+        <rect key={i} className="fig-line" x="94" y={24 + i * 18} width={w} height="6" rx="3" />
+      ))}
+      {frames.map((y, i) => (
+        <rect
+          key={y}
+          className={`fig-frame ${i === 2 ? "is-current" : ""}`}
+          x={76 - (2 - i) * 22 + 22}
+          y={6 + y}
+          width="190"
+          height="112"
+          rx="8"
+        />
+      ))}
+      {[106, 194].map((y) => (
+        <path key={y} className="fig-seam" d={`M40 ${y}H302`} />
+      ))}
+    </svg>
+  );
+}
 
 export function formatRelativeTime(tsMs: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
@@ -42,39 +85,43 @@ export function EmptyState({
   const visibleRecent = recentCaptures.slice(0, 8);
 
   return (
-    <div className="empty-layout">
-      <div className={`empty-card ${dragActive ? "drag-over" : ""}`}>
-        <div className="empty-icon" aria-hidden="true">
-          <BrandMark size={52} />
+    <div className={`empty-layout ${dragActive ? "drag-over" : ""}`}>
+      <div className="empty-hero">
+        <div className="empty-copy">
+          <h2 className="empty-title">
+            {visibleRecent.length > 0 ? "New capture" : "Capture the whole page, not just the screen"}
+          </h2>
+          <p className="empty-body">
+            Pick an area and scroll. The frames are joined into one image you can mark up and export.
+          </p>
+          <div className="empty-actions">
+            <button type="button" className="cta-btn" onClick={onCapture}>
+              <Icon name="capture" size={16} />
+              <span>Start capture</span>
+              <kbd className="kbd kbd-onacc" aria-hidden="true">
+                {captureHotkey}
+              </kbd>
+            </button>
+            <button type="button" className="opt-btn lg" onClick={onOpen}>
+              <Icon name="open" size={16} />
+              <span>Open image</span>
+              <kbd className="kbd" aria-hidden="true">
+                Ctrl+O
+              </kbd>
+            </button>
+            <button type="button" className="opt-btn lg" onClick={onPaste}>
+              <Icon name="paste" size={16} />
+              <span>Paste</span>
+              <kbd className="kbd" aria-hidden="true">
+                Ctrl+V
+              </kbd>
+            </button>
+          </div>
+          <p className="empty-drop-hint">
+            {dragActive ? "Drop to open the image" : "You can also drop an image anywhere here."}
+          </p>
         </div>
-        <h2 className="empty-title">No capture yet</h2>
-        <p className="empty-body">
-          Capture a scrolling window, or open an image to annotate.
-        </p>
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <button type="button" className="cta-btn" onClick={onCapture}>
-            <Icon name="capture" size={16} />
-            <span>Start capture</span>
-            <kbd className="kbd kbd-onacc" aria-hidden="true">
-              {captureHotkey}
-            </kbd>
-          </button>
-          <button type="button" className="opt-btn" style={{ height: 32 }} onClick={onOpen}>
-            <Icon name="open" size={16} />
-            <span>Open image</span>
-            <kbd className="kbd" aria-hidden="true">
-              Ctrl+O
-            </kbd>
-          </button>
-          <button type="button" className="opt-btn" style={{ height: 32 }} onClick={onPaste}>
-            <Icon name="paste" size={16} />
-            <span>Paste</span>
-            <kbd className="kbd" aria-hidden="true">
-              Ctrl+V
-            </kbd>
-          </button>
-        </div>
-        <p className="empty-drop-hint">or drop an image here</p>
+        {visibleRecent.length === 0 && <StitchFigure />}
       </div>
 
       {visibleRecent.length > 0 && (
@@ -112,19 +159,19 @@ export function EmptyState({
                   <div className="recent-thumb-wrap">
                     <img
                       src={`data:image/jpeg;base64,${item.thumb_base64}`}
-                      alt={item.filename}
+                      alt=""
                       width={220}
                       height={132}
                       className="recent-thumb"
                     />
                   </div>
                   <div className="recent-card-name" title={item.filename}>
-                    {item.filename}
+                    {captureLabel(item.filename)}
                   </div>
                 </button>
                 <div className="recent-card-foot">
                   <span className="mono recent-card-meta">
-                    {item.width}x{item.height} · {formatRelativeTime(item.timestamp_ms)}
+                    {item.width} x {item.height} · {formatRelativeTime(item.timestamp_ms)}
                   </span>
                   <div className="recent-card-actions">
                     {onRevealRecent && (
